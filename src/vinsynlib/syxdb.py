@@ -53,6 +53,7 @@ refuses a file this build cannot read rather than guessing at its columns.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
 import os
@@ -82,15 +83,19 @@ __all__ = [
     "KindSpec",
     "Mask",
     "RecordCodec",
+    "SelectionFilter",
     "Skip",
     "SyxLibrary",
     "SyxMatch",
     "SyxRecord",
+    "add_cli",
     "apply_policy",
     "bind",
     "default_path",
     "full_digest",
     "masked_sound",
+    "policy_of",
+    "selection_of",
     "sound_digest",
     "tier",
 ]
@@ -605,6 +610,171 @@ class ImportRun:
             reverted += 1
         self.inserted_ids.clear()
         return reverted
+
+
+# --- command line ------------------------------------------------------------
+
+
+def add_cli(
+    parser: argparse.ArgumentParser, *, selection: bool = True
+) -> None:
+    """Put the family's ``db-*`` options on ``parser``, in family order.
+
+    These are the flags the three browsers' database commands share: which
+    file to open, whether to write at all, how to treat a duplicate, and --
+    for the commands that *show* rows -- which rows to show. Adding them in
+    one place is what keeps a listing and a send asking the same question
+    the same way; a caller that leaves an option out gets no flag that is
+    accepted and then quietly ignored.
+
+    ``selection=False`` is for commands that only change rows by id: they
+    get no filters that would have nothing to filter.
+    """
+    parser.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="the library file, instead of the default beside the favourites "
+        "database",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="list what would be inserted, and insert nothing; creates no "
+        "library file",
+    )
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument(
+        "--no-dupe-check",
+        dest="dupe_policy",
+        action="store_const",
+        const=DuplicatePolicy.BYPASS.value,
+        help="insert every source record, never checking for duplicates",
+    )
+    policy.add_argument(
+        "--discard-full",
+        dest="dupe_policy",
+        action="store_const",
+        const=DuplicatePolicy.DISCARD_FULL.value,
+        # argparse interpolates help strings, so the percent is doubled
+        # here and prints once.
+        help="silently skip records that are 100%% duplicates",
+    )
+    policy.add_argument(
+        "--discard-sound",
+        dest="dupe_policy",
+        action="store_const",
+        const=DuplicatePolicy.DISCARD_SOUND.value,
+        help="silently skip records that duplicate the sound, FX included or "
+        "not",
+    )
+    if not selection:
+        return
+    parser.add_argument(
+        "--search",
+        default=None,
+        metavar="TEXT",
+        help="show only records whose name contains TEXT",
+    )
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument(
+        "--favs",
+        action="store_true",
+        default=False,
+        help="show only favourites",
+    )
+    view.add_argument(
+        "--non-favs",
+        action="store_true",
+        default=False,
+        help="show only non-favourites",
+    )
+    rating = parser.add_mutually_exclusive_group()
+    rating.add_argument(
+        "--rating-at-least",
+        type=int,
+        default=None,
+        metavar="N",
+        help="show only records rated this many stars or more",
+    )
+    rating.add_argument(
+        "--rating-exactly",
+        type=int,
+        default=None,
+        metavar="N",
+        help="show only records rated exactly this many stars",
+    )
+
+
+def policy_of(args: argparse.Namespace) -> DuplicatePolicy:
+    """The duplicate policy a parsed command line asks for.
+
+    The three policy flags share one destination, so argparse has already
+    refused a command line naming two of them. With none named, the family
+    asks about each hit: silence is something the user chooses, not
+    something an omitted flag decides for them.
+    """
+    value = getattr(args, "dupe_policy", None)
+    if value is None:
+        return DuplicatePolicy.PER_HIT
+    return DuplicatePolicy(value)
+
+
+@dataclass(frozen=True)
+class SelectionFilter:
+    """The row questions shared by the commands that show or send records.
+
+    Each field is one question about a row; ``None`` means it was not asked.
+    Keeping the combination as one value lets a listing, a browser and a
+    send hand-off apply the same selection without each rebuilding the
+    predicate.
+    """
+
+    search: str = ""
+    favs: bool | None = None
+    rating_at_least: int | None = None
+    rating_exactly: int | None = None
+
+    def matches(self, record: SyxRecord) -> bool:
+        """Whether one row answers every question this filter asks.
+
+        Search is a case-insensitive substring of the real name alone:
+        tags and notes say something *about* a patch, not its name, and
+        making them searchable would turn a note into a false hit.
+        """
+        return (
+            (not self.search or self.search.lower() in record.name.lower())
+            and (self.favs is None or self.favs == record.favourite)
+            and (
+                self.rating_at_least is None
+                or record.rating >= self.rating_at_least
+            )
+            and (
+                self.rating_exactly is None
+                or record.rating == self.rating_exactly
+            )
+        )
+
+
+def selection_of(args: argparse.Namespace) -> SelectionFilter:
+    """The row filter described by a parsed command line.
+
+    The favourite flags share one three-way answer, so a command line with
+    neither says "both" rather than "no". An absent search becomes the
+    empty needle, which every name contains.
+    """
+    favs: bool | None = None
+    if getattr(args, "favs", False):
+        favs = True
+    elif getattr(args, "non_favs", False):
+        favs = False
+    return SelectionFilter(
+        search=getattr(args, "search", None) or "",
+        favs=favs,
+        rating_at_least=getattr(args, "rating_at_least", None),
+        rating_exactly=getattr(args, "rating_exactly", None),
+    )
 
 
 # --- connection --------------------------------------------------------------
