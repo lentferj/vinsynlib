@@ -833,6 +833,128 @@ async def test_screen_dry_run_walks_without_prompts_or_inserts() -> None:
         assert "imported 1, skipped 1, asked 0 (dry run)" in app.last_status
 
 
+class FailingCodec(ImportCodec):
+    """A codec that refuses one marked record while naming the others."""
+
+    def name(self, record: bytes, kind: str) -> str:
+        if record[:2] == b"XY":
+            raise ValueError("bad marker record")
+        return super().name(record, kind)
+
+
+GOOD = SourceRow("Good", b"AB\x01\x02\x03\x00", "patch", slot=1)
+MARKER = SourceRow("Marker", b"XY\x01\x02\x03\x00", "patch", slot=2)
+LATER = SourceRow("Later", b"CD\x01\x02\x03\x00", "patch", slot=3)
+
+
+async def test_a_store_refusal_stops_the_run_without_crashing() -> None:
+    store = SyxLibrary(":memory:", codec=FailingCodec())
+    screen = LibraryScreen(store, import_source=lambda: [GOOD, MARKER, LATER])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)  # bypass: no lookup, insert straight away
+        assert pilot.app.screen is screen
+        assert store.count() == 1  # the row before the bad one stayed
+        assert screen.chain_live is False
+        assert screen._import_token is None
+        assert (
+            "import stopped at row 2 'Marker': bad marker record"
+            in app.last_status
+        )
+        assert "kept 1 row(s)" in app.last_status
+        assert app.last_status_refused is True
+    store.close()
+
+
+async def test_codec_less_store_from_a_path_refuses_instead_of_crashing(
+    tmp_path: Any,
+) -> None:
+    store = SyxLibrary(tmp_path / "browsing.db")
+    screen = LibraryScreen(store, import_source=lambda: [FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)  # ask per hit: needs a codec lookup
+        assert pilot.app.screen is screen  # no exception tore the app down
+        assert store.count() == 0
+        assert screen.chain_live is False
+        assert screen._import_token is None
+        assert "import stopped" in app.last_status
+        assert "no codec" in app.last_status
+        assert app.last_status_refused is True
+        # The app is still responsive after the refused run.
+        await pilot.press("v")
+        await pilot.pause()
+        assert screen._view == "favs"
+        assert app.last_status == "view: favourites only"
+    store.close()
+
+
+async def test_large_bypass_import_walks_in_a_loop() -> None:
+    store = SyxLibrary(":memory:", codec=ImportCodec())
+    rows = [
+        SourceRow(f"Row {i}", f"{i:06d}".encode("ascii"), "patch", slot=i)
+        for i in range(1200)
+    ]
+    rows.append(SourceRow("Marker", b"ZZ9999", "patch", slot=9999))
+    screen = LibraryScreen(store, import_source=lambda: rows)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)  # bypass: all rows are inserted
+        assert pilot.app.screen is screen
+        assert store.count() == 1201
+        assert [
+            row.source_slot
+            for row in store.list_records()
+            if row.source_slot == 9999
+        ] == [9999]
+        assert pilot.app.last_status == "imported 1201, skipped 0, asked 0"
+        assert screen.chain_live is False
+    store.close()
+
+
+async def test_bypass_refills_only_every_25_inserts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = SyxLibrary(":memory:", codec=ImportCodec())
+    rows = [
+        SourceRow(f"Row {i}", f"AA{i:04d}".encode("ascii"), "patch")
+        for i in range(60)
+    ]
+    screen = LibraryScreen(store, import_source=lambda: rows)
+    refill_calls = 0
+    original = screen._refill_keeping_place
+
+    def counted() -> None:
+        nonlocal refill_calls
+        refill_calls += 1
+        original()
+
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        refill_calls = 0  # the mount refill is not part of the walk
+        monkeypatch.setattr(screen, "_refill_keeping_place", counted)
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        assert store.count() == 60
+        assert pilot.app.last_status == "imported 60, skipped 0, asked 0"
+        # insert 1, 25 and 50, then the one in finish(): never 60 of them.
+        assert 2 <= refill_calls <= 4
+    store.close()
+
+
 # --- device capture ----------------------------------------------------------
 
 

@@ -976,11 +976,17 @@ class LibraryScreen(ModalScreen[None]):
         """Apply one policy to ``rows``, asking per hit when it must.
 
         Everything happens on the main thread, where the store lives. The
-        walk is recursive rather than a loop because a per-hit question is
-        a modal: each answer advances one hit, and one stop offers to keep
-        or undo exactly what this run wrote. A dry walk uses the same
-        policy engine and lookup but never inserts or opens a dialog, so
-        a CLI can report the same counts before committing to the run.
+        walk is a loop: automatic Insert and Skip decisions move the row
+        index in place, so a whole bank cannot exhaust the stack. A per-hit
+        question is a modal, so the loop stops there and the dismiss
+        callback re-enters it at the same hit with the pending hits, leaving
+        the rest of the rows to that same loop. A store that refuses a
+        lookup or an insert ends the run with a refused status naming the
+        row and the error: an exception escaping a message callback would
+        tear down the application, while the rows already accepted are
+        worth keeping. A dry walk uses the same policy engine and lookup
+        but never inserts or opens a dialog, so a CLI can report the same
+        counts before committing to the run.
 
         ``verb`` and ``tail`` let a device capture report "captured k,
         skipped m from <label>" without a second walk: the rows carry their
@@ -1000,24 +1006,11 @@ class LibraryScreen(ModalScreen[None]):
         self._import_token = token
         self._chain_live = True
         run = ImportRun()
+        insert_count = 0
 
         def live() -> bool:
             """Whether the run that opened these callbacks still owns us."""
             return self._import_token is token
-
-        def insert(row: SourceRow) -> None:
-            """Store one row, with the annotations the source carried."""
-            record_id = self._library.insert_record(
-                row.record,
-                kind=row.kind,
-                source_kind=row.source_kind,
-                source_label=row.source_label,
-                source_slot=row.slot,
-                favourite=row.favourite,
-                rating=row.rating,
-            )
-            run.record_insert(record_id)
-            self._refill_keeping_place()
 
         def finish(
             *,
@@ -1042,6 +1035,50 @@ class LibraryScreen(ModalScreen[None]):
             self._say(status)
             self._chain_live = False
             self._import_token = None
+
+        def error_stop(index: int, row: SourceRow, exc: Exception) -> None:
+            """Close the chain on a store refusal, naming row and error.
+
+            The run is finished rather than stopped: there is no
+            keep-or-revert choice to offer when the store itself said no,
+            and the rows it did accept stay put. The plain closing status
+            is then overwritten with the refused one, so the last thing
+            shown is what went wrong.
+            """
+            if not live():
+                return
+            count = len(run.inserted_ids)
+            finish()
+            self._say(
+                f"import stopped at row {index + 1} '{_literal(row.name)}': "
+                f"{_literal(exc)} (kept {count} row(s))",
+                refused=True,
+            )
+
+        def insert(row: SourceRow, index: int) -> bool:
+            """Store one row and report a refusal instead of escaping it."""
+            nonlocal insert_count
+            try:
+                record_id = self._library.insert_record(
+                    row.record,
+                    kind=row.kind,
+                    source_kind=row.source_kind,
+                    source_label=row.source_label,
+                    source_slot=row.slot,
+                    favourite=row.favourite,
+                    rating=row.rating,
+                )
+            except (KeyError, ValueError, RuntimeError) as exc:
+                error_stop(index, row, exc)
+                return False
+            run.record_insert(record_id)
+            insert_count += 1
+            # One refill per row would rebuild the whole table once per
+            # insert. The first row shows progress at once; after that a
+            # refill every 25 rows is enough, and finish() always redraws.
+            if insert_count == 1 or insert_count % 25 == 0:
+                self._refill_keeping_place()
+            return True
 
         def ask_stop(resume: Callable[[], None]) -> None:
             """Keep or revert this run's rows; cancelling resumes the hit."""
@@ -1072,60 +1109,87 @@ class LibraryScreen(ModalScreen[None]):
                 ChoiceScreen("Stop this import?", choices, current=0), answered
             )
 
-        def advance(index: int) -> None:  # noqa: C901 -- modal walk, not a loop
-            """Decide one row, then hand on to the next."""
+        def walk(  # noqa: C901 -- one loop carries the whole state machine
+            index: int,
+            hit: int = 0,
+            hits: list[Any] | None = None,
+        ) -> None:
+            """Advance auto decisions in a loop, pausing only for a modal.
+
+            ``hits`` is the pending per-hit question for ``index`` and
+            ``hit`` the next hit in it. A dismiss callback passes both back
+            so a resumed walk starts at that hit instead of replaying the
+            rows before it.
+            """
             if not live():
                 return
-            if index >= len(rows):
-                finish()
-                return
-            row = rows[index]
-            matches = (
-                []
-                if policy is DuplicatePolicy.BYPASS
-                else self._library.find_matches(row.record, row.kind)
-            )
-            decision = apply_policy(matches, policy)
-            if isinstance(decision, Skip):
-                run.skipped.append(decision)
-                advance(index + 1)
-                return
-            if isinstance(decision, Ask):
-                run.asked.append(decision)
-                hits = decision.matches
-
-                def ask_hit(hit: int) -> None:
-                    if not live():
+            while index < len(rows):
+                row = rows[index]
+                if hits is None:
+                    try:
+                        matches = (
+                            []
+                            if policy is DuplicatePolicy.BYPASS
+                            else self._library.find_matches(
+                                row.record, row.kind
+                            )
+                        )
+                    except (KeyError, ValueError, RuntimeError) as exc:
+                        error_stop(index, row, exc)
                         return
-                    if hit >= len(hits):
-                        insert(row)
-                        advance(index + 1)
-                        return
+                    decision = apply_policy(matches, policy)
+                    if isinstance(decision, Skip):
+                        run.skipped.append(decision)
+                        index += 1
+                        continue
+                    if isinstance(decision, Ask):
+                        run.asked.append(decision)
+                        hits = decision.matches
+                        hit = 0
+                if hits is not None and hit < len(hits):
                     match = hits[hit]
                     screen = _ImportConfirmScreen(
                         _duplicate_prompt(index + 1, row, match)
                     )
 
-                    def on_answer(answer: bool | None) -> None:
+                    def on_answer(
+                        answer: bool | None,
+                        *,
+                        state: tuple[
+                            int,
+                            int,
+                            list[Any] | None,
+                            Any,
+                            _ImportConfirmScreen,
+                        ] = (index, hit, hits, match, screen),
+                    ) -> None:
+                        # Each dismissal binds the state it was opened with
+                        # as a default; the loop may move on, but this
+                        # callback still resumes the exact hit it asked.
+                        at, which, pending, hit_match, dialog = state
                         if not live():
                             return
-                        if screen.stopped:
-                            ask_stop(lambda: ask_hit(hit))
+                        if dialog.stopped:
+                            ask_stop(lambda: walk(at, which, pending))
                             return
                         if answer:
-                            ask_hit(hit + 1)
+                            walk(at, which + 1, pending)
                             return
-                        run.skipped.append(Skip(match, "discarded at prompt"))
-                        advance(index + 1)
+                        run.skipped.append(
+                            Skip(hit_match, "discarded at prompt")
+                        )
+                        walk(at + 1)
 
                     self.app.push_screen(screen, on_answer)
+                    return
+                hits = None
+                if not insert(row, index):
+                    return
+                index += 1
+                hit = 0
+            finish()
 
-                ask_hit(0)
-                return
-            insert(row)
-            advance(index + 1)
-
-        advance(0)
+        walk(0)
 
     def action_capture(self) -> None:
         """Capture the project's already-read device items (``c``).
