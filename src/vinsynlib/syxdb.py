@@ -62,6 +62,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, cast
 
 from . import favorites
@@ -70,14 +71,22 @@ __all__ = [
     "DB_NAME",
     "MAX_RATING",
     "SCHEMA_VERSION",
+    "TIER_TEXT",
+    "Ask",
     "Bound",
+    "Decision",
     "DuplicateGroup",
+    "DuplicatePolicy",
+    "ImportRun",
+    "Insert",
     "KindSpec",
     "Mask",
     "RecordCodec",
+    "Skip",
     "SyxLibrary",
     "SyxMatch",
     "SyxRecord",
+    "apply_policy",
     "bind",
     "default_path",
     "full_digest",
@@ -447,6 +456,155 @@ def _survivor_key(row: SyxRecord) -> tuple[int, bool, float, int]:
     two fields are the deterministic tiebreaks.
     """
     return (-row.rating, not row.favourite, row.imported_at, row.id)
+
+
+# --- duplicate policy --------------------------------------------------------
+
+
+class DuplicatePolicy(Enum):
+    """What an import or capture does when it meets a duplicate row.
+
+    The values are the policy names the family's CLI flags and four-choice
+    screen already use, so a caller can turn one of those choices into a
+    policy without a translation table. Bypass is not "accept blindly" in
+    the sense of hiding matches: it is "never ask, never skip", and a run
+    with it in force simply does not look for matches.
+    """
+
+    BYPASS = "bypass"
+    DISCARD_FULL = "discard-full"
+    DISCARD_SOUND = "discard-sound"
+    PER_HIT = "per-hit"
+
+
+#: The family's wording for each tier, verbatim. A dialog composes this
+#: with the row's name; keeping the sentence in one place is why the four
+#: apps say the same thing about the same match.
+TIER_TEXT: dict[str, str] = {
+    "full": "100% duplicate (sound and FX identical)",
+    "fx-only": "same sound, FX settings differ",
+    "remap": "same program, sample references differ (unit ROM remap)",
+}
+
+
+@dataclass(frozen=True)
+class Insert:
+    """Store the incoming record: no hit needs a human decision."""
+
+
+@dataclass(frozen=True)
+class Skip:
+    """Drop the incoming record because one automatic-policy hit it.
+
+    ``match`` is the row that decided it, so a closing summary can name
+    that row; ``reason`` is the sentence the user would otherwise have
+    been shown.
+    """
+
+    match: SyxMatch
+    reason: str
+
+
+@dataclass(frozen=True)
+class Ask:
+    """Hand the hits to the caller, which shows one question per hit.
+
+    The list is a copy, so reusing a lookup list for the next record cannot
+    change a decision already made.
+    """
+
+    matches: list[SyxMatch]
+
+
+#: The three shapes a decision can take. A union of frozen values rather
+#: than a tagged base class: callers branch on the shape they need, and a
+#: type checker can see when one has been left out.
+Decision = Insert | Skip | Ask
+
+
+def _skip_reason(match: SyxMatch) -> str:
+    """The sentence an automatic policy says it discarded, and why.
+
+    An unknown tier is reported as itself rather than crashing a whole
+    import on a label this build does not know. The rename warning is
+    appended for any tier, the way the family's dialogs do: a silent
+    rename is the surprise a user notices only after the run.
+    """
+    text = TIER_TEXT.get(match.tier, match.tier)
+    if match.names_differ:
+        text += "; names differ"
+    return text
+
+
+def apply_policy(matches: list[SyxMatch], policy: DuplicatePolicy) -> Decision:
+    """The single decision a policy reaches about one incoming record.
+
+    Bypass never asks and never skips, even if a caller hands it matches by
+    mistake: a run with checking off passes none, and one stray lookup
+    must not turn into a dialog. A remap hit is the same program with the
+    unit's own ROM translation, so no automatic policy may discard it --
+    under every checking policy it forces a question, even when another
+    hit in the same list could have been dropped silently. The question
+    covers the whole list, so the remap row cannot be lost behind a skip.
+
+    Otherwise discard-full skips a ``full`` hit, discard-sound skips a
+    ``full`` or ``fx-only`` hit, and per-hit asks about all of them. With
+    no matches there is nothing to decide and the insert proceeds.
+    """
+    if not matches or policy is DuplicatePolicy.BYPASS:
+        return Insert()
+    if policy is DuplicatePolicy.PER_HIT or any(
+        match.tier == "remap" for match in matches
+    ):
+        return Ask(list(matches))
+    tiers = (
+        ("full",)
+        if policy is DuplicatePolicy.DISCARD_FULL
+        else ("full", "fx-only")
+    )
+    for match in matches:
+        if match.tier in tiers:
+            return Skip(match, _skip_reason(match))
+    return Insert()
+
+
+class ImportRun:
+    """The bookkeeping of one import or capture chain.
+
+    Stopping mid-chain offers to keep or revert what the run has already
+    written. Only ids recorded here are ever deleted, so a row the run
+    found already in the library cannot be lost by that offer. ``skipped``
+    and ``asked`` hold the decisions the caller reported, for the run's
+    closing summary.
+    """
+
+    def __init__(self) -> None:
+        self.inserted_ids: list[int] = []
+        self.skipped: list[Skip] = []
+        self.asked: list[Ask] = []
+
+    def record_insert(self, record_id: int) -> None:
+        """Remember a row this run wrote, for a later keep-or-revert."""
+        self.inserted_ids.append(record_id)
+
+    def revert(self, store: SyxLibrary) -> int:
+        """Delete this run's rows only, and say how many were removed.
+
+        A row already gone -- deleted outside this run -- is skipped rather
+        than treated as a failed revert: the wanted end state already
+        holds. Anything else propagates, so a half-finished revert is
+        never reported as a clean one. The recorded ids are cleared once
+        every one has been dealt with, making a second call a no-op.
+        """
+        reverted = 0
+        for record_id in self.inserted_ids:
+            try:
+                store.discard(record_id)
+            except KeyError:
+                continue
+            reverted += 1
+        self.inserted_ids.clear()
+        return reverted
 
 
 # --- connection --------------------------------------------------------------
