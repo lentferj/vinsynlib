@@ -13,6 +13,7 @@ from textual.widgets import DataTable, Input, Static
 
 from vinsynlib import favorites
 from vinsynlib.syxdb import (
+    TIER_TEXT,
     DuplicatePolicy,
     ImportRun,
     KindSpec,
@@ -823,3 +824,321 @@ async def test_screen_dry_run_walks_without_prompts_or_inserts() -> None:
         assert screen.chain_live is False
         app = cast(CallbackApp, pilot.app)
         assert "imported 1, skipped 1, asked 0 (dry run)" in app.last_status
+
+
+# --- device capture ----------------------------------------------------------
+
+
+class FakeCaptureSource:
+    """A device adapter whose reads already happened on the main thread."""
+
+    def __init__(
+        self, label: str, items: list[tuple[int, str, bytes, str]]
+    ) -> None:
+        self._label = label
+        self._items = items
+
+    def label(self) -> str:
+        return self._label
+
+    def items(self) -> list[tuple[int, str, bytes, str]]:
+        return list(self._items)
+
+
+CAPTURE_DUP = (1, "Dup", b"AB\x01\x02\x03\x00", "patch")
+CAPTURE_FRESH = (2, "Fresh", FRESH.record, "patch")
+
+
+async def test_c_inserts_captured_rows_with_device_provenance() -> None:
+    store = _import_store()
+    source = FakeCaptureSource("USER", [CAPTURE_DUP, CAPTURE_FRESH])
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        modal = cast(ChoiceScreen, pilot.app.screen)
+        assert len(modal._choices) == 4
+        await _pick_policy(pilot, 1)  # bypass: insert both, ask nothing
+        assert pilot.app.screen is screen
+        rows = store.list_records()
+        assert len(rows) == 3
+        captured = [row for row in rows if row.source_kind == "device"]
+        assert len(captured) == 2
+        assert {row.source_label for row in captured} == {"USER"}
+        assert {row.source_slot for row in captured} == {1, 2}
+        assert "captured 2, skipped 0 from USER" in pilot.app.last_status
+        assert screen.chain_live is False
+
+
+async def test_c_is_refused_without_a_capture_source() -> None:
+    screen = LibraryScreen(_import_store())
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("c")
+        await pilot.pause()
+        assert "capture source" in app.last_status
+        assert app.last_status_refused is True
+        assert pilot.app.screen is screen
+
+
+async def test_c_is_refused_while_a_chain_is_live() -> None:
+    store = _import_store()
+    source = FakeCaptureSource("USER", [CAPTURE_FRESH])
+    screen = LibraryScreen(store, capture_source=source)
+    screen._chain_live = True
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("c")
+        await pilot.pause()
+        assert "chain" in app.last_status
+        assert app.last_status_refused is True
+        assert pilot.app.screen is screen
+        assert store.count() == 1
+
+
+async def test_capture_honours_the_chosen_policy() -> None:
+    store = _import_store()
+    source = FakeCaptureSource("USER", [CAPTURE_DUP, CAPTURE_FRESH])
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 2)  # discard full duplicates only
+        assert pilot.app.screen is screen
+        assert store.count() == 2
+        assert "captured 1, skipped 1 from USER" in pilot.app.last_status
+
+
+async def test_capture_q_stop_reverts_only_its_own_rows() -> None:
+    store = _import_store()
+    before = {row.id for row in store.list_records()}
+    source = FakeCaptureSource(
+        "USER", [CAPTURE_DUP, CAPTURE_DUP, CAPTURE_FRESH]
+    )
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)  # ask per hit
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        await pilot.press("y")
+        await pilot.pause()
+        assert store.count() == 2
+        await pilot.press("q")
+        await pilot.pause()
+        modal = cast(ChoiceScreen, pilot.app.screen)
+        assert "revert the 1 row(s) this run inserted" in modal._choices
+        await pilot.press("down")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert {row.id for row in store.list_records()} == before
+        assert screen.chain_live is False
+        assert "reverted 1 row(s)" in pilot.app.last_status
+
+
+async def test_capture_cancel_names_the_capture() -> None:
+    screen = LibraryScreen(
+        _import_store(),
+        capture_source=FakeCaptureSource("USER", [CAPTURE_FRESH]),
+    )
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, ChoiceScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert pilot.app.last_status == "capture cancelled"
+
+
+# --- dedupe and erase --------------------------------------------------------
+
+
+def _dedupe_store() -> SyxLibrary:
+    """One sound in three rows: a favourite survivor, a full and an FX hit."""
+    store = SyxLibrary(":memory:", codec=ImportCodec())
+    store.insert_record(
+        b"AB\x01\x02\x03\x00",
+        kind="patch",
+        name="Best",
+        rating=3,
+        favourite=True,
+    )
+    store.insert_record(
+        b"CD\x01\x02\x03\x00",
+        kind="patch",
+        name="Full",
+        rating=1,
+        tags="warm",
+        note="from-two",
+    )
+    store.insert_record(
+        b"EF\x01\x02\x09\x00", kind="patch", name="FX", rating=2
+    )
+    return store
+
+
+async def test_d_first_press_only_reports_the_groups() -> None:
+    store = _dedupe_store()
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        assert app.last_status == (
+            "1 duplicate groups; D again to clean, E to erase rows"
+        )
+        assert store.count() == 3
+        assert screen.chain_live is False
+        assert pilot.app.screen is screen
+
+
+async def test_d_second_press_confirms_each_group_and_merges_others() -> None:
+    store = _dedupe_store()
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        await pilot.press("D")
+        await pilot.pause()
+        modal = cast(ConfirmScreen, pilot.app.screen)
+        assert modal.danger is True
+        prompt = str(modal.query_one("#confirm-prompt").render())
+        assert "Keep row 1 'Best', discard 2 duplicate(s)?" in prompt
+        assert "detail:" in prompt
+        assert TIER_TEXT["full"] in prompt
+        assert TIER_TEXT["fx-only"] in prompt
+        assert screen.chain_live is True
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert [row.id for row in store.list_records()] == [1]
+        best = store.get(1)
+        assert best.rating == 3
+        assert best.favourite is True
+        assert best.tags == "warm"
+        assert best.note == "from-two"
+        assert app.last_status == "cleaned: 2 discarded in 1 groups"
+        assert screen.chain_live is False
+        assert screen.query_one("#library-table", DataTable).row_count == 1
+
+
+async def test_d_denial_skips_the_group() -> None:
+    store = _dedupe_store()
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        await pilot.press("D")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        await pilot.press("n")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert app.last_status == "cleaned: 0 discarded in 0 groups"
+        assert screen.chain_live is False
+
+
+async def test_d_reports_no_duplicates() -> None:
+    screen = LibraryScreen(_import_store())
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        assert app.last_status == "no duplicates"
+        assert screen.chain_live is False
+        assert pilot.app.screen is screen
+
+
+async def test_d_is_refused_while_a_chain_is_live() -> None:
+    store = _dedupe_store()
+    screen = LibraryScreen(store)
+    screen._chain_live = True
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        assert "chain" in app.last_status
+        assert app.last_status_refused is True
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+
+
+async def test_e_erases_with_a_danger_confirmation() -> None:
+    store = _store()
+    screen = LibraryScreen(store, favorites=favorites)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("E")
+        await pilot.pause()
+        modal = cast(ConfirmScreen, pilot.app.screen)
+        assert modal.danger is True
+        prompt = str(modal.query_one("#confirm-prompt").render())
+        assert "Erase row 1 'Patch'? This cannot be undone." in prompt
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 2
+        assert screen.query_one("#library-table", DataTable).row_count == 2
+        assert app.last_status == "erased row 1 'Patch'"
+
+
+async def test_e_denial_leaves_the_row_alone() -> None:
+    store = _store()
+    screen = LibraryScreen(store, favorites=favorites)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("E")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        await pilot.press("n")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert app.last_status == ""
+
+
+async def test_e_is_refused_while_a_chain_is_live() -> None:
+    store = _store()
+    screen = LibraryScreen(store, favorites=favorites)
+    screen._chain_live = True
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("E")
+        await pilot.pause()
+        assert "chain" in app.last_status
+        assert app.last_status_refused is True
+        assert pilot.app.screen is screen
+        assert store.count() == 3

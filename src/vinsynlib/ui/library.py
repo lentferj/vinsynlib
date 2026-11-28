@@ -107,6 +107,11 @@ class SourceRow:
     slot: int | None = None
     favourite: bool = False
     rating: int = 0
+    # Provenance is part of the row so a device capture can travel through
+    # the same insert chain as a file import without a second walk. Defaults
+    # keep file-sourced rows marked as neither device nor labelled.
+    source_kind: str = ""
+    source_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -343,6 +348,9 @@ class LibraryScreen(ModalScreen[None]):
         Binding("v", "cycle_view", "View"),
         Binding("s", "cycle_sort", "Sort"),
         Binding("I", "import", "Import"),
+        Binding("c", "capture", "Capture"),
+        Binding("D", "dedupe", "Dedupe"),
+        Binding("E", "erase", "Erase"),
         Binding("escape", "close", "Close"),
         Binding("q", "quit", "Close"),
     ]
@@ -402,6 +410,11 @@ class LibraryScreen(ModalScreen[None]):
         # A stale callback from a finished (or unmounted) chain must not
         # write under a new one; one token per run keeps them apart.
         self._import_token: object | None = None
+        # Dedupe is a two-press action: the first press only reports, the
+        # second starts the walk. The flag is the report's half-state; a live
+        # walk owns the screen through ``_chain_live`` and ``_import_token``.
+        self._dedupe_report = False
+        self._dedupe_token: object | None = None
 
     @property
     def chain_live(self) -> bool:
@@ -813,18 +826,22 @@ class LibraryScreen(ModalScreen[None]):
     # --- import chain -------------------------------------------------------
 
     def _choose_policy(
-        self, chosen: Callable[[DuplicatePolicy], None]
+        self,
+        chosen: Callable[[DuplicatePolicy], None],
+        *,
+        cancelled: str = "import cancelled",
     ) -> None:
         """Ask the one question that decides the whole run.
 
         The four labels are the family's own wording. The screen never
         starts inserting here: the policy arrives in a callback, after the
-        user has actually chosen it.
+        user has actually chosen it. A capture names its own cancellation
+        rather than reporting an import the user never started.
         """
 
         def answered(index: int | None) -> None:
             if index is None:
-                self._say("import cancelled")
+                self._say(cancelled)
                 return
             if 0 <= index < len(self._POLICIES):
                 chosen(self._POLICIES[index])
@@ -859,12 +876,15 @@ class LibraryScreen(ModalScreen[None]):
             return
         self._choose_policy(lambda policy: self._run_import(rows, policy))
 
-    def _run_import(  # noqa: C901, PLR0915 -- one walk, one state machine
+    def _run_import(  # noqa: C901, PLR0913, PLR0915 -- one walk, one state machine
         self,
         rows: list[SourceRow],
         policy: DuplicatePolicy,
         *,
         apply: bool = True,
+        verb: str = "imported",
+        tail: str = "",
+        include_asked: bool = True,
     ) -> None:
         """Apply one policy to ``rows``, asking per hit when it must.
 
@@ -874,6 +894,11 @@ class LibraryScreen(ModalScreen[None]):
         or undo exactly what this run wrote. A dry walk uses the same
         policy engine and lookup but never inserts or opens a dialog, so
         a CLI can report the same counts before committing to the run.
+
+        ``verb`` and ``tail`` let a device capture report "captured k,
+        skipped m from <label>" without a second walk: the rows carry their
+        own provenance, only the closing sentence differs. ``include_asked``
+        keeps the import ledger's third count and lets a capture omit it.
         """
         if not apply:
             preview = dry_run_import(self._library, rows, policy)
@@ -898,6 +923,8 @@ class LibraryScreen(ModalScreen[None]):
             record_id = self._library.insert_record(
                 row.record,
                 kind=row.kind,
+                source_kind=row.source_kind,
+                source_label=row.source_label,
                 source_slot=row.slot,
                 favourite=row.favourite,
                 rating=row.rating,
@@ -915,10 +942,10 @@ class LibraryScreen(ModalScreen[None]):
             if not live():
                 return
             count = len(run.inserted_ids) if inserted is None else inserted
-            status = (
-                f"imported {count}, skipped {len(run.skipped)}, "
-                f"asked {len(run.asked)}"
-            )
+            parts = [f"{verb} {count}", f"skipped {len(run.skipped)}"]
+            if include_asked:
+                parts.append(f"asked {len(run.asked)}")
+            status = ", ".join(parts) + tail
             if stopped:
                 result = (
                     f"reverted {reverted}" if reverted else f"kept {count}"
@@ -1013,6 +1040,191 @@ class LibraryScreen(ModalScreen[None]):
 
         advance(0)
 
+    def action_capture(self) -> None:
+        """Capture the project's already-read device items (``c``).
+
+        The adapter has done the MIDI work; this screen only walks what it
+        found. Items become the same rows an import hands to
+        :meth:`_run_import`, tagged with the device label and their slots,
+        so one policy question and one insert chain serve both entry points.
+        """
+        if self._refuse_if_busy():
+            return
+        source = self._capture_source
+        if source is None:
+            self._say(
+                "no capture source: pass capture_source= to LibraryScreen",
+                refused=True,
+            )
+            return
+        try:
+            label = source.label()
+            raw = source.items()
+        except (OSError, ValueError) as exc:
+            self._say(
+                f"could not read capture source: {_literal(exc)}", refused=True
+            )
+            return
+        rows = [
+            SourceRow(
+                name,
+                record,
+                kind,
+                slot=slot,
+                source_kind="device",
+                source_label=label,
+            )
+            for slot, name, record, kind in raw
+        ]
+        if not rows:
+            self._say("nothing to capture")
+            return
+        tail = f" from {_literal(label)}"
+        self._choose_policy(
+            lambda policy: self._run_import(
+                rows, policy, verb="captured", tail=tail, include_asked=False
+            ),
+            cancelled="capture cancelled",
+        )
+
+    def action_dedupe(  # noqa: C901, PLR0915 -- report, then modal walk
+        self,
+    ) -> None:
+        """Report duplicate groups, then clean them one at a time (``D``).
+
+        The first press is read-only: it names the group count and points at
+        the cleaning and erase keys. The second press starts the walk. Each
+        group gets its own danger confirmation -- a denial leaves the whole
+        group alone -- and the survivor is kept by merging every other row
+        into it with :meth:`SyxLibrary.discard`'s annotation rule.
+        """
+        if self._refuse_if_busy():
+            return
+        try:
+            groups = self._library.duplicate_groups()
+        except (KeyError, ValueError) as exc:
+            self._say(_literal(exc), refused=True)
+            return
+        if not self._dedupe_report:
+            if not groups:
+                self._say("no duplicates")
+                return
+            self._dedupe_report = True
+            self._say(
+                f"{len(groups)} duplicate groups; "
+                "D again to clean, E to erase rows"
+            )
+            return
+
+        self._dedupe_report = False
+        if not groups:
+            self._say("no duplicates")
+            return
+
+        token = object()
+        self._dedupe_token = token
+        self._import_token = token
+        self._chain_live = True
+        discarded = 0
+        cleaned = 0
+
+        def live() -> bool:
+            """Whether the walk that opened this callback still owns us."""
+            return self._dedupe_token is token
+
+        def finish() -> None:
+            """Release the screen and report the walk's two counts."""
+            if not live():
+                return
+            self._dedupe_token = None
+            self._import_token = None
+            self._chain_live = False
+            self._say(f"cleaned: {discarded} discarded in {cleaned} groups")
+
+        def process(index: int) -> None:
+            """Confirm one group, then hand on to the next."""
+            if not live():
+                return
+            if index >= len(groups):
+                finish()
+                return
+            group = groups[index]
+            best = group.best
+            count = len(group.others)
+            # Tiers come from the stored rows, not the group's digest: the
+            # detail line says how unlike the survivor each row is.
+            codec = getattr(self._library, "codec", None)
+            pairs: list[tuple[Any, str]] = [(best, "full")]
+            if codec is not None:
+                with contextlib.suppress(ValueError):
+                    pairs = list(group.with_tiers(codec))
+            details = "; ".join(
+                f"row {row.id} '{_literal(row.name)}': "
+                f"{TIER_TEXT.get(tier, tier)}"
+                for row, tier in pairs[1:]
+            )
+            prompt = (
+                f"Keep row {best.id} '{_literal(best.name)}', "
+                f"discard {count} duplicate(s)?"
+            )
+            if details:
+                prompt += f"\ndetail: {details}"
+
+            def decided(answer: bool | None) -> None:
+                if not live():
+                    return
+                nonlocal discarded, cleaned
+                if answer:
+                    for row, _tier in pairs[1:]:
+                        try:
+                            self._library.discard(row.id, merge_into=best.id)
+                        except (KeyError, ValueError):
+                            continue
+                        discarded += 1
+                    cleaned += 1
+                # One refill per group, whether it was cleaned or skipped.
+                self._refill_keeping_place()
+                process(index + 1)
+
+            self.app.push_screen(
+                ConfirmScreen(
+                    prompt, confirm="Discard", cancel="Keep", danger=True
+                ),
+                decided,
+            )
+
+        process(0)
+
+    def action_erase(self) -> None:
+        """Erase the highlighted row with a danger confirmation (``E``)."""
+        if self._refuse_if_busy():
+            return
+        record = self._selected_record()
+        if record is None:
+            return
+        name = _literal(record.name)
+
+        def done(answer: bool | None) -> None:
+            if not answer or self._refuse_if_busy():
+                return
+            try:
+                self._library.discard(record.id)
+            except (KeyError, ValueError) as exc:
+                self._say(_literal(exc), refused=True)
+                return
+            self._refill_keeping_place()
+            self._say(f"erased row {record.id} '{name}'")
+
+        self.app.push_screen(
+            ConfirmScreen(
+                f"Erase row {record.id} '{name}'? This cannot be undone.",
+                confirm="Erase",
+                cancel="Keep",
+                danger=True,
+            ),
+            done,
+        )
+
     def action_close(self) -> None:
         """Back out one layer of view state, then close (``escape``)."""
         if self._search:
@@ -1045,3 +1257,5 @@ class LibraryScreen(ModalScreen[None]):
     def on_unmount(self) -> None:
         self._chain_live = False
         self._import_token = None
+        self._dedupe_report = False
+        self._dedupe_token = None
