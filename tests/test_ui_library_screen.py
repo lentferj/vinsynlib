@@ -11,7 +11,7 @@ import pytest
 from textual.app import App
 from textual.widgets import DataTable, Input, Static
 
-from vinsynlib import favorites
+from vinsynlib import config, favorites
 from vinsynlib.syxdb import (
     TIER_TEXT,
     DuplicatePolicy,
@@ -24,12 +24,19 @@ from vinsynlib.syxdb import (
 from vinsynlib.ui.browser import BrowserApp
 from vinsynlib.ui.confirm import ConfirmScreen
 from vinsynlib.ui.library import (
+    PREVIEW_FAILED,
+    PREVIEW_MISMATCH,
+    PREVIEW_REFUSED,
+    PREVIEW_REMAP,
+    PREVIEW_VERIFIED,
     LibraryScreen,
+    PreviewResult,
+    SourceBank,
     SourceRow,
     _coerce_library,
     dry_run_import,
 )
-from vinsynlib.ui.modals import ChoiceScreen, RatingFilter
+from vinsynlib.ui.modals import ChoiceScreen, RatingFilter, ReportScreen
 
 
 class CallbackApp(BrowserApp):
@@ -1142,3 +1149,402 @@ async def test_e_is_refused_while_a_chain_is_live() -> None:
         assert app.last_status_refused is True
         assert pilot.app.screen is screen
         assert store.count() == 3
+
+
+# --- send --------------------------------------------------------------------
+
+
+class TwoKindCodec(RecordCodec):
+    """A patch and a differently sized program, to force a mixed view."""
+
+    kinds = {
+        "patch": KindSpec("patch", 5),
+        "program": KindSpec("program", 6),
+    }
+
+    def name(self, record: bytes, kind: str) -> str:
+        return record[:2].decode("ascii")
+
+    def sound_mask(self, kind: str) -> Mask:
+        return Mask((0, 16))
+
+
+def _mixed_store() -> SyxLibrary:
+    store = SyxLibrary(":memory:", codec=TwoKindCodec())
+    store.insert_record(b"AB\x01\x02\x03", kind="patch", name="Patch")
+    store.insert_record(b"CD\x01\x02\x03\x04", kind="program", name="Song")
+    return store
+
+
+def _record_banks() -> tuple[list[SourceBank], Any]:
+    """A handler that records each bank instead of writing anywhere."""
+    banks: list[SourceBank] = []
+
+    def handler(bank: SourceBank) -> None:
+        banks.append(bank)
+
+    return banks, handler
+
+
+async def test_i_hands_a_single_kind_bank_to_the_handler() -> None:
+    banks, handler = _record_banks()
+    screen = LibraryScreen(_store(), favorites=favorites, send_handler=handler)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("i")
+        await pilot.pause()
+        assert len(banks) == 1
+        bank = banks[0]
+        assert bank.label == "library selection"
+        assert bank.library_selection is True
+        assert [row.name for row in bank.rows] == ["Patch", "Patch", "Other"]
+        assert [row.kind for row in bank.rows] == ["patch"] * 3
+        assert [row.slot for row in bank.rows] == [1, 2, None]
+        assert bank.rows[0].favourite is False
+        assert bank.rows[1].favourite is True
+        assert bank.rows[1].rating == 3
+        assert bank.rows[2].rating == 5
+        assert bank.rows[0].record == b"AB\x01\x02\x03"
+        assert app.last_status == "handed 3 row(s) to the sender"
+        assert app.last_status_refused is False
+        # The handler opens its own screens; the library stays put.
+        assert screen.chain_live is False
+        assert pilot.app.screen is screen
+
+
+async def test_i_sends_only_the_current_view_in_id_order() -> None:
+    banks, handler = _record_banks()
+    screen = LibraryScreen(_store(), favorites=favorites, send_handler=handler)
+    screen._view = "favs"
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("i")
+        await pilot.pause()
+        assert len(banks) == 1
+        assert [(row.name, row.slot) for row in banks[0].rows] == [
+            ("Patch", 2)
+        ]
+        assert pilot.app.last_status == "handed 1 row(s) to the sender"
+
+
+async def test_i_refuses_a_mixed_kind_view() -> None:
+    banks, handler = _record_banks()
+    screen = LibraryScreen(_mixed_store(), send_handler=handler)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("i")
+        await pilot.pause()
+        assert app.last_status == "send needs a single record kind"
+        assert app.last_status_refused is True
+        assert banks == []
+        assert pilot.app.screen is screen
+
+
+async def test_i_refuses_without_a_handler_and_names_the_seam() -> None:
+    screen = LibraryScreen(_store())
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("i")
+        await pilot.pause()
+        assert "send_handler" in app.last_status
+        assert app.last_status_refused is True
+        assert pilot.app.screen is screen
+
+
+async def test_i_send_is_refused_while_a_chain_is_live() -> None:
+    banks, handler = _record_banks()
+    screen = LibraryScreen(_store(), send_handler=handler)
+    screen._chain_live = True
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("i")
+        await pilot.pause()
+        assert "chain" in app.last_status
+        assert app.last_status_refused is True
+        assert banks == []
+
+
+# --- preview -----------------------------------------------------------------
+
+
+class FakePreviewer:
+    """A synchronous adapter that returns one verdict and records its calls."""
+
+    def __init__(self, outcome: str, detail: str = "") -> None:
+        self.outcome = outcome
+        self.detail = detail
+        self.calls: list[tuple[bytes, str]] = []
+
+    def preview(self, record: bytes, kind: str) -> PreviewResult:
+        self.calls.append((bytes(record), kind))
+        return PreviewResult(self.outcome, self.detail)
+
+
+class FakeGate:
+    """The app's write gate, with both spellings of "locked"."""
+
+    def __init__(self, *, armed: bool = True, refusal: str = "") -> None:
+        self.armed = armed
+        self.refusal = refusal or "write gate is locked (press w)"
+
+    def check(self) -> str | None:
+        return None if self.armed else self.refusal
+
+    def toggle(self) -> bool:
+        self.armed = not self.armed
+        return self.armed
+
+    def describe(self) -> str:
+        return "write gate ARMED" if self.armed else "write gate locked"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "detail", "expected", "refused"),
+    [
+        (PREVIEW_VERIFIED, "", "preview: loaded and verified", False),
+        (
+            PREVIEW_REMAP,
+            "2 offsets rewritten",
+            "preview: loaded; 2 offsets rewritten",
+            False,
+        ),
+        (PREVIEW_MISMATCH, "offset 3", "preview mismatch: offset 3", True),
+        (
+            PREVIEW_REFUSED,
+            "write gate is locked (press w)",
+            "preview: write gate is locked (press w)",
+            True,
+        ),
+        (
+            PREVIEW_FAILED,
+            "bridge closed",
+            "preview failed: bridge closed",
+            True,
+        ),
+    ],
+)
+async def test_l_maps_every_preview_outcome(
+    outcome: str, detail: str, expected: str, refused: bool
+) -> None:
+    previewer = FakePreviewer(outcome, detail)
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("l")
+        await pilot.pause()
+        assert app.last_status == expected
+        assert app.last_status_refused is refused
+        assert previewer.calls == [(b"AB\x01\x02\x03", "patch")]
+        assert pilot.app.screen is screen
+
+
+async def test_preview_refusal_names_the_arming_key() -> None:
+    gate = FakeGate(armed=False, refusal="write gate is locked (press w)")
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(_store(), write_gate=gate, previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("l")
+        await pilot.pause()
+        assert "press w" in app.last_status
+        assert app.last_status_refused is True
+        assert previewer.calls == []  # nothing was sent to the device
+
+
+async def test_l_refuses_without_a_previewer_or_mid_chain() -> None:
+    screen = LibraryScreen(_store())
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("l")
+        await pilot.pause()
+        assert app.last_status == "no previewer"
+        assert app.last_status_refused is True
+
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    busy = LibraryScreen(_store(), previewer=previewer)
+    busy._chain_live = True
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(busy)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("l")
+        await pilot.pause()
+        assert "chain" in app.last_status
+        assert app.last_status_refused is True
+        assert previewer.calls == []
+
+
+# --- preview toggles ---------------------------------------------------------
+
+
+async def test_a_and_p_toggle_and_persist_to_ui_state(tmp_path: Any) -> None:
+    path = tmp_path / "ui-state.toml"
+    screen = LibraryScreen(_store(), ui_state_path=str(path))
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("a")
+        await pilot.pause()
+        assert app.last_status == "auto-preview on"
+        assert app.last_status_refused is False
+        assert screen._auto_preview is True
+        await pilot.press("p")
+        await pilot.pause()
+        assert app.last_status == "auto-play on"
+        assert screen._auto_play is True
+        await pilot.press("a")
+        await pilot.press("p")
+        await pilot.pause()
+        assert app.last_status == "auto-play off"
+        assert screen._auto_preview is False
+        assert screen._auto_play is False
+        # The last toggle of each key is what the file remembers.
+        assert path.exists()
+        settings = config.Settings("vinsynlib", str(tmp_path / "config.toml"))
+        assert settings.load_ui_bool("library.autopreview", str(path)) is False
+        assert settings.load_ui_bool("library.autoplay", str(path)) is False
+
+    # A fresh screen with the same path restores both toggles.
+    settings.save_ui_state("library.autopreview", True, str(path))
+    settings.save_ui_state("library.autoplay", True, str(path))
+    second = LibraryScreen(_store(), ui_state_path=str(path))
+    assert second._auto_preview is True
+    assert second._auto_play is True
+
+
+async def test_toggles_are_session_only_without_a_path() -> None:
+    first = LibraryScreen(_store())
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(first)
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.press("p")
+        await pilot.pause()
+        assert first._auto_preview is True
+        assert first._auto_play is True
+    assert LibraryScreen(_store())._auto_preview is False
+    assert LibraryScreen(_store())._auto_play is False
+
+
+async def test_auto_preview_fires_after_the_debounce_on_a_move() -> None:
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        assert previewer.calls == []  # turning it on previews nothing
+        await pilot.press("down")
+        await pilot.pause()
+        assert previewer.calls == []  # the debounce has not elapsed yet
+        await pilot.pause(0.6)
+        assert previewer.calls == [(b"AB\x04\x05\x06", "patch")]
+        assert pilot.app.last_status == "preview: loaded and verified"
+
+
+async def test_auto_preview_does_nothing_when_off() -> None:
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause(0.6)
+        assert previewer.calls == []
+
+
+async def test_auto_preview_is_skipped_behind_another_screen() -> None:
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.app.push_screen(ReportScreen("busy", ["nothing"]))
+        await pilot.pause(0.6)
+        assert previewer.calls == []
+
+
+async def test_auto_preview_is_skipped_while_gate_is_locked() -> None:
+    gate = FakeGate(armed=False)
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(_store(), write_gate=gate, previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.press("down")
+        await pilot.pause()
+        screen._fire_auto_preview()
+        assert previewer.calls == []
+        assert pilot.app.last_status == "auto-preview on"
+
+
+async def test_refill_cancels_a_pending_auto_preview() -> None:
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.press("down")
+        await pilot.pause()
+        assert screen._preview_timer is not None
+        screen._refill_keeping_place()
+        assert screen._preview_timer is None
+        await pilot.pause(0.6)
+        assert previewer.calls == []
+
+
+# --- the write gate ----------------------------------------------------------
+
+
+async def test_w_toggles_the_gate_and_names_the_new_state() -> None:
+    gate = FakeGate(armed=False)
+    screen = LibraryScreen(_store(), write_gate=gate)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("w")
+        await pilot.pause()
+        assert app.last_status == "write gate ARMED"
+        assert app.last_status_refused is False
+        assert gate.armed is True
+        assert gate.check() is None
+        await pilot.press("w")
+        await pilot.pause()
+        assert app.last_status == "write gate locked"
+        assert gate.armed is False
+        assert "press w" in gate.check()
+
+
+async def test_w_is_refused_without_a_gate() -> None:
+    screen = LibraryScreen(_store())
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("w")
+        await pilot.pause()
+        assert app.last_status == "no write gate"
+        assert app.last_status_refused is True

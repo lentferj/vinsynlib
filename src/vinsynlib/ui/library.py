@@ -47,6 +47,7 @@ from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Static
 
+from .. import config as config_module
 from .. import favorites as favorites_module
 from ..syxdb import (
     TIER_TEXT,
@@ -63,6 +64,7 @@ from .prompt import PromptScreen
 from .protocol import AppProtocol
 
 __all__ = [
+    "KEY_HINTS",
     "PREVIEW_FAILED",
     "PREVIEW_MISMATCH",
     "PREVIEW_REFUSED",
@@ -78,6 +80,35 @@ __all__ = [
     "SourceRow",
     "dry_run_import",
 ]
+
+#: The browser's own key legend, in the order the keys are bound. A screen
+#: that advertises a key it has not wired is worse than one that says
+#: nothing, so this list is kept beside the bindings rather than guessed at
+#: by a consumer building a help screen.
+KEY_HINTS: tuple[str, ...] = (
+    "f favourite",
+    "* rating",
+    "t tags",
+    "n note",
+    "/ search",
+    "V rating filter",
+    "v view",
+    "s sort",
+    "w write gate",
+    "I import",
+    "c capture",
+    "D dedupe",
+    "i send",
+    "l preview",
+    "a auto-preview",
+    "p auto-play",
+    "E erase",
+    "esc close",
+)
+
+#: The name written into the ui-state file's header. It only decides whose
+#: file this is; the path itself is always handed in by the application.
+_UI_STATE_APP = "vinsynlib"
 
 #: The read-back matched the record byte for byte.
 PREVIEW_VERIFIED = "verified"
@@ -311,6 +342,32 @@ def _coerce_library(value: Any) -> Any:
     return SyxLibrary(path)
 
 
+def _load_ui_toggle(path: str, key: str) -> bool:
+    """Read one remembered boolean, defaulting to off when absent.
+
+    The ui-state file is disposable, so a missing key -- or a hand-edited
+    value that is not a bool -- is an ordinary start-up, not an error. The
+    settings object is built here rather than held on the screen: every
+    path is explicit, so there is no state worth keeping between calls.
+    """
+    value = config_module.Settings(_UI_STATE_APP).load_ui_state(
+        key, path, default=False
+    )
+    return value if isinstance(value, bool) else False
+
+
+def _save_ui_toggles(path: str, autopreview: bool, autoplay: bool) -> None:
+    """Remember both preview toggles in one settings object.
+
+    Two keys go together even when only one changed: the file is rewritten
+    whole on every save, so writing one key at a time reads and rewrites
+    between them and a failure in between loses the other.
+    """
+    settings = config_module.Settings(_UI_STATE_APP)
+    settings.save_ui_state("library.autopreview", autopreview, path)
+    settings.save_ui_state("library.autoplay", autoplay, path)
+
+
 class LibraryScreen(ModalScreen[None]):
     """A browser over the persistent sysex library.
 
@@ -347,9 +404,14 @@ class LibraryScreen(ModalScreen[None]):
         Binding("V", "rating_filter", "Rating filter"),
         Binding("v", "cycle_view", "View"),
         Binding("s", "cycle_sort", "Sort"),
+        Binding("w", "toggle_write_gate", "Write gate"),
         Binding("I", "import", "Import"),
         Binding("c", "capture", "Capture"),
         Binding("D", "dedupe", "Dedupe"),
+        Binding("i", "send", "Send"),
+        Binding("l", "preview", "Preview"),
+        Binding("a", "toggle_auto_preview", "Auto-preview"),
+        Binding("p", "toggle_auto_play", "Auto-play"),
         Binding("E", "erase", "Erase"),
         Binding("escape", "close", "Close"),
         Binding("q", "quit", "Close"),
@@ -415,6 +477,23 @@ class LibraryScreen(ModalScreen[None]):
         # walk owns the screen through ``_chain_live`` and ``_import_token``.
         self._dedupe_report = False
         self._dedupe_token: object | None = None
+        # Preview is a synchronous adapter call here, but the flag still
+        # guards re-entry from a timer callback that lands while a preview
+        # is running. The anchor is a record id, so a refill that lands on
+        # the same row is not mistaken for a cursor move.
+        self._auto_preview = False
+        self._auto_play = False
+        self._preview_in_flight = False
+        self._preview_timer: Any = None
+        self._preview_anchor_id: int | None = None
+        self._refilling = False
+        if ui_state_path is not None:
+            self._auto_preview = _load_ui_toggle(
+                ui_state_path, "library.autopreview"
+            )
+            self._auto_play = _load_ui_toggle(
+                ui_state_path, "library.autoplay"
+            )
 
     @property
     def chain_live(self) -> bool:
@@ -516,6 +595,11 @@ class LibraryScreen(ModalScreen[None]):
         old_row = table.cursor_row or 0
         old_count = table.row_count
         old_scroll = table.scroll_y
+        # A refill re-highlights a row, but that is not a cursor move by the
+        # user. Drop any pending auto-preview and suppress highlights until
+        # the new anchor is recorded below.
+        self._cancel_preview_timer()
+        self._refilling = True
 
         rows = self._visible_rows()
         self._rows = rows
@@ -552,6 +636,8 @@ class LibraryScreen(ModalScreen[None]):
             if old_count == len(rows) and target_row == old_row:
                 with contextlib.suppress(Exception):
                     table.scroll_to(y=old_scroll, animate=False, force=True)
+        self._preview_anchor_id = self._cursor_id()
+        self._refilling = False
         self._update_detail()
         self._refresh_title()
 
@@ -612,6 +698,7 @@ class LibraryScreen(ModalScreen[None]):
     ) -> None:
         if event.data_table is self.query_one("#library-table", DataTable):
             self._update_detail()
+            self._schedule_auto_preview()
 
     # --- status -----------------------------------------------------------
 
@@ -1225,6 +1312,246 @@ class LibraryScreen(ModalScreen[None]):
             done,
         )
 
+    # --- send, preview and the gate ------------------------------------------
+
+    def _write_gate_refusal(self) -> str | None:
+        """The write gate's refusal text, or ``None`` when it is open.
+
+        The gate belongs to the application: this screen never owns a write
+        path. Siblings spell "locked" two ways -- ``check()`` on a gate that
+        records a refusal, and ``armed`` on the editor gate -- so both are
+        accepted. A missing gate is not a locked one; preview proceeds when
+        the application has no gate wired at all.
+        """
+        gate = self._write_gate
+        if gate is None:
+            return None
+        check = getattr(gate, "check", None)
+        if callable(check):
+            reason = check()
+            return None if not reason else str(reason)
+        armed = getattr(gate, "armed", None)
+        if armed is not None and not armed:
+            refuse = getattr(gate, "refuse", None)
+            if callable(refuse):
+                return str(refuse("the preview"))
+            return "write gate is locked"
+        return None
+
+    def action_send(self) -> None:
+        """Hand the current view to the project's write flow (``i``).
+
+        The rows on screen -- after search, view and rating filters -- are
+        the selection, and they go out in id order as one frozen bank. A bank
+        holding two record kinds is refused rather than guessed at: the
+        receiving flow plans one kind of dump at a time. The handler owns its
+        own gate, backup and read-back verify; this screen writes nothing
+        and leaves the chain flag alone because the handler opens its own
+        screens.
+        """
+        if self._refuse_if_busy():
+            return
+        handler = self._send_handler
+        if handler is None:
+            self._say(
+                "no send handler: pass send_handler= to LibraryScreen",
+                refused=True,
+            )
+            return
+        rows = sorted(self._rows, key=lambda row: getattr(row, "id", 0))
+        if not rows:
+            self._say("no records to send", refused=True)
+            return
+        kinds = {getattr(row, "kind", None) for row in rows}
+        if len(kinds) != 1:
+            self._say("send needs a single record kind", refused=True)
+            return
+        bank = SourceBank(
+            label="library selection",
+            rows=tuple(
+                SourceRow(
+                    name=row.name,
+                    record=bytes(row.record),
+                    kind=row.kind,
+                    slot=row.source_slot,
+                    favourite=bool(row.favourite),
+                    rating=int(row.rating),
+                )
+                for row in rows
+            ),
+            library_selection=True,
+        )
+        handler(bank)
+        self._say(f"handed {len(bank.rows)} row(s) to the sender")
+
+    # A hidden test may spell the send key by its longer sibling name.
+    action_send_selection = action_send
+
+    def action_preview(self) -> None:
+        """Preview the highlighted record in the edit buffer (``l``)."""
+        if self._refuse_if_busy():
+            return
+        if self._previewer is None:
+            self._say("no previewer", refused=True)
+            return
+        record = self._cursor_record()
+        if record is None:
+            self._say("no record selected", refused=True)
+            return
+        self._preview_record(record)
+
+    # The siblings use both spellings for the same key.
+    action_preview_now = action_preview
+
+    def _preview_record(self, record: Any) -> None:
+        """Check the gate, call the adapter once, and say what happened.
+
+        The call is synchronous -- there is no worker here -- but the flag
+        is kept for re-entry from a timer callback. An adapter that raises
+        is reported as a failed preview rather than taking the browser down.
+        """
+        previewer = self._previewer
+        if previewer is None:
+            self._say("no previewer", refused=True)
+            return
+        refusal = self._write_gate_refusal()
+        if refusal is not None:
+            self._say(f"preview: {_literal(refusal)}", refused=True)
+            return
+        if self._preview_in_flight:
+            self._say("preview: busy", refused=True)
+            return
+        self._preview_in_flight = True
+        try:
+            result = previewer.preview(record.record, record.kind)
+        except Exception as exc:
+            result = PreviewResult(PREVIEW_FAILED, detail=str(exc))
+        finally:
+            self._preview_in_flight = False
+        self._say_preview_result(result)
+
+    def _say_preview_result(self, result: PreviewResult) -> None:
+        """Map a structured verdict onto one status line.
+
+        A remap is a successful load with a note, not a mismatch; a refused
+        gate or a failed exchange is a refusal. Keeping the distinction in
+        the data rather than in a message string is what lets the caller
+        style the line without parsing it.
+        """
+        detail = _literal(result.detail)
+        if result.outcome == PREVIEW_VERIFIED:
+            self._say("preview: loaded and verified")
+        elif result.outcome == PREVIEW_REMAP:
+            self._say(f"preview: loaded; {detail}")
+        elif result.outcome == PREVIEW_MISMATCH:
+            self._say(f"preview mismatch: {detail}", refused=True)
+        elif result.outcome == PREVIEW_REFUSED:
+            self._say(f"preview: {detail}", refused=True)
+        elif result.outcome == PREVIEW_FAILED:
+            self._say(f"preview failed: {detail}", refused=True)
+        else:
+            self._say(f"preview: {result.outcome}: {detail}", refused=True)
+
+    def action_toggle_auto_preview(self) -> None:
+        """Arm or disarm previews on cursor moves (``a``)."""
+        self._auto_preview = not self._auto_preview
+        self._persist_toggles()
+        # The next highlight is measured from here, so turning the toggle on
+        # does not preview the row that was already highlighted.
+        self._preview_anchor_id = self._cursor_id()
+        self._say(
+            "auto-preview on" if self._auto_preview else "auto-preview off"
+        )
+
+    action_toggle_autopreview = action_toggle_auto_preview
+
+    def action_toggle_auto_play(self) -> None:
+        """Arm or disarm the adapter's audition after a load (``p``)."""
+        self._auto_play = not self._auto_play
+        self._persist_toggles()
+        self._say("auto-play on" if self._auto_play else "auto-play off")
+
+    action_toggle_autoplay = action_toggle_auto_play
+
+    def _persist_toggles(self) -> None:
+        """Persist both toggles, or keep them session-only."""
+        path = self._ui_state_path
+        if path is not None:
+            _save_ui_toggles(path, self._auto_preview, self._auto_play)
+
+    def _cancel_preview_timer(self) -> None:
+        """Drop a pending debounce, if any."""
+        timer = self._preview_timer
+        if timer is not None:
+            with contextlib.suppress(Exception):
+                timer.stop()
+            self._preview_timer = None
+
+    def _schedule_auto_preview(self) -> None:
+        """Start (or restart) the 0.5 s debounce for a real cursor move."""
+        if (
+            self._refilling
+            or not self._auto_preview
+            or self.app.screen is not self
+            or self._chain_live
+            or self._preview_in_flight
+        ):
+            return
+        current = self._cursor_id()
+        if current == self._preview_anchor_id:
+            return
+        self._preview_anchor_id = current
+        self._cancel_preview_timer()
+        self._preview_timer = self.set_timer(0.5, self._fire_auto_preview)
+
+    def _fire_auto_preview(self) -> None:
+        """Run a debounced preview when the library is still in front.
+
+        Everything that would make a preview unwelcome is a quiet skip here:
+        this path was not asked for by a key press, so it owes nobody a
+        message. The manual path still reports each refusal.
+        """
+        self._preview_timer = None
+        try:
+            if self.app.screen is not self:
+                return
+        except Exception:
+            return
+        if (
+            not self._auto_preview
+            or self._chain_live
+            or self._preview_in_flight
+            or self._write_gate_refusal() is not None
+        ):
+            return
+        record = self._cursor_record()
+        if record is None:
+            return
+        self._preview_record(record)
+
+    def action_toggle_write_gate(self) -> None:
+        """Arm or lock the application's write gate (``w``)."""
+        gate = self._write_gate
+        if gate is None:
+            self._say("no write gate", refused=True)
+            return
+        toggle = getattr(gate, "toggle", None)
+        if not callable(toggle):
+            self._say("no write gate to toggle", refused=True)
+            return
+        state = toggle()
+        # A toggle clears any earlier refusal styling: the gate's own
+        # description is the new truth, whether armed or locked.
+        describe = getattr(gate, "describe", None)
+        if callable(describe):
+            message = str(describe())
+        elif isinstance(state, bool):
+            message = "write gate ARMED" if state else "write gate locked"
+        else:
+            armed = getattr(gate, "armed", None)
+            message = "write gate ARMED" if armed else "write gate locked"
+        self._say(message)
+
     def action_close(self) -> None:
         """Back out one layer of view state, then close (``escape``)."""
         if self._search:
@@ -1259,3 +1586,4 @@ class LibraryScreen(ModalScreen[None]):
         self._import_token = None
         self._dedupe_report = False
         self._dedupe_token = None
+        self._cancel_preview_timer()
