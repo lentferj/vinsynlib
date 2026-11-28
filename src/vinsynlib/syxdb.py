@@ -67,8 +67,10 @@ from typing import Any, cast
 from . import favorites
 
 __all__ = [
+    "DB_NAME",
     "MAX_RATING",
     "SCHEMA_VERSION",
+    "Bound",
     "DuplicateGroup",
     "KindSpec",
     "Mask",
@@ -76,6 +78,8 @@ __all__ = [
     "SyxLibrary",
     "SyxMatch",
     "SyxRecord",
+    "bind",
+    "default_path",
     "full_digest",
     "masked_sound",
     "sound_digest",
@@ -89,8 +93,8 @@ SCHEMA_VERSION = 1
 #: The family's star scale, shared by annotations and filters.
 MAX_RATING = 5
 
-#: Beside favorites.db, where every sibling's sysex library lives.
-_DB_NAME = "sysex-library.db"
+#: The library's filename, beside favorites.db in every sibling app.
+DB_NAME = "sysex-library.db"
 
 #: Every column, in the order :class:`SyxRecord` takes them.
 _COLUMNS = (
@@ -524,19 +528,28 @@ class _LockedConnection:
 # --- store -------------------------------------------------------------------
 
 
-def _default_path() -> str:
-    """Beside the favorites database, as in the three sibling stores."""
-    return os.path.join(favorites.data_dir(), _DB_NAME)
+def default_path(app_name: str) -> str:
+    """Where an application's sysex library lives, beside its favourites.
+
+    Every sibling keeps the library next to its favourites database, so the
+    application name is the only fact needed to find both. The name is
+    supplied by the caller -- a shared library cannot know which browser is
+    using it, and guessing "vinsynlib" would put one app's library in
+    another's data directory. Use :func:`bind` to carry the name around.
+    """
+    return os.path.join(favorites.data_dir(app_name), DB_NAME)
 
 
 class SyxLibrary:
     """A SQLite library of stored records, in its own file.
 
-    ``path`` is injectable so tests never touch the user's work; with no
-    path the store sits beside :mod:`vinsynlib.favorites`' database. A
-    missing parent directory is created, ``:memory:`` is the one path that
-    creates nothing, and a file written by a different schema is refused
-    rather than migrated by guesswork.
+    ``path`` is required, and deliberately so: this module is shared by
+    several browsers and cannot know which one's data directory to use.
+    :func:`bind` carries an application name for callers that want the
+    conventional path, while ``":memory:"`` opens a throwaway store with
+    no application name at all. A missing parent directory is created,
+    ``:memory:`` is the one path that creates nothing, and a file written by
+    a different schema is refused rather than migrated by guesswork.
 
     ``codec`` is the manufacturer's half of the contract: the store owns the
     annotations and the digests, but only the codec knows a record's width,
@@ -548,7 +561,14 @@ class SyxLibrary:
     def __init__(
         self, path: str | None = None, *, codec: RecordCodec | None = None
     ) -> None:
-        self.path = path or _default_path()
+        if path is None:
+            raise ValueError(
+                "SyxLibrary needs a path: pass path= (use ':memory:' for a "
+                "throwaway store), or use bind(app_name, codec).store() / "
+                "default_path(app_name) to get the path beside the "
+                "application's favorites database"
+            )
+        self.path = path
         self.codec = codec
         self._closed = False
         if self.path != ":memory:":
@@ -1093,3 +1113,39 @@ class SyxLibrary:
                 else:
                     names[row.id] = f"{row.name} #{rank}"
         return names
+
+
+@dataclass(frozen=True)
+class Bound:
+    """One application's view of this module.
+
+    The facts a project's own ``syxdb.py`` used to define for itself: the
+    application name, where its library goes, and a store that already
+    knows both. The codec is the one piece the shared module cannot supply:
+    it is the manufacturer's half of the contract, and only the browser
+    that owns the instrument can provide it.
+    """
+
+    app_name: str
+    codec: RecordCodec
+
+    def data_dir(self) -> str:
+        """This application's data directory, shared with favorites."""
+        return favorites.data_dir(self.app_name)
+
+    def default_path(self) -> str:
+        """Where this application's sysex library lives."""
+        return default_path(self.app_name)
+
+    def store(self, path: str | None = None) -> SyxLibrary:
+        """A store for this application, at ``path`` or the bound default.
+
+        The codec travels with it: a library opened through a binding is one
+        the caller can insert into, not merely inspect.
+        """
+        return SyxLibrary(path or self.default_path(), codec=self.codec)
+
+
+def bind(app_name: str, codec: RecordCodec) -> Bound:
+    """A :class:`Bound` view for one application and its record codec."""
+    return Bound(app_name=app_name, codec=codec)
