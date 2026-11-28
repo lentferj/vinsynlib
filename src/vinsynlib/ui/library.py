@@ -38,7 +38,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, cast, runtime_checkable
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -49,6 +49,8 @@ from textual.widgets import DataTable, Static
 
 from .. import favorites as favorites_module
 from ..syxdb import SyxLibrary
+from .modals import ChoiceScreen, RatingFilter, RatingFilterScreen
+from .prompt import PromptScreen
 from .protocol import AppProtocol
 
 __all__ = [
@@ -206,20 +208,30 @@ class LibraryScreen(ModalScreen[None]):
     """A browser over the persistent sysex library.
 
     Every project-specific piece arrives in the constructor. The store is
-    coerced once; annotations, device adapters and the gate are kept as
-    opaque seams that later steps use without assuming a write path. Rows
-    are read on the main thread -- this skeleton has no worker -- and a
-    rebuild keeps the highlighted record rather than the row number, so
-    toggling an annotation does not jump the cursor.
+    coerced once; device adapters and the gate stay opaque seams that later
+    steps use without assuming a write path. The annotation keys write only
+    to the store, and every one of them refuses while a chain owns the
+    screen. Rows are read on the main thread -- there is no worker here --
+    and a rebuild keeps the highlighted record rather than the row number,
+    so toggling an annotation does not jump the cursor.
     """
 
     BINDINGS: ClassVar[list[Any]] = [
+        Binding("f", "toggle_favourite", "Favourite"),
+        Binding("asterisk", "set_rating", "Rating"),
+        Binding("t", "edit_tags", "Tags"),
+        Binding("n", "edit_note", "Note"),
+        Binding("slash", "search", "Search"),
+        Binding("V", "rating_filter", "Rating filter"),
+        Binding("v", "cycle_view", "View"),
+        Binding("s", "cycle_sort", "Sort"),
         Binding("escape", "close", "Close"),
-        Binding("q", "close", "Close"),
+        Binding("q", "quit", "Close"),
     ]
 
     DEFAULT_CSS = """
     LibraryScreen { align: center middle; }
+    LibraryScreen #library-title { height: auto; padding: 0 1; }
     LibraryScreen > Vertical#library-dialog {
         width: 100%; height: 100%; border: thick $accent;
         background: $surface; padding: 1 2;
@@ -256,6 +268,12 @@ class LibraryScreen(ModalScreen[None]):
         self._ui_state_path = ui_state_path
         self._rows: list[Any] = []
         self._display: dict[int, str] = {}
+        # The view is a question about the rows, not a mutation of them: all
+        # three spellings map straight onto list_records' three-way flag.
+        self._view = "all"
+        self._search: str = ""
+        self._rating_filter: RatingFilter | None = None
+        self._order = "id"
         # Only a live chain sets this; opening the library never does.
         self._chain_live = False
 
@@ -266,6 +284,7 @@ class LibraryScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="library-dialog"):
+            yield Static("", id="library-title")
             table: DataTable[Any] = DataTable(
                 id="library-table", cursor_type="row"
             )
@@ -287,10 +306,41 @@ class LibraryScreen(ModalScreen[None]):
 
     # --- data -------------------------------------------------------------
 
+    def _visible_records(self) -> list[Any]:
+        """The rows the current view, search and rating filter admit.
+
+        All three questions go to the store, so the table, the detail line
+        and a later send see the same selection. A rating filter with zero
+        stars is no filter at all -- that is how :class:`RatingFilterScreen`
+        spells "clear" -- and an empty search is likewise every name.
+        """
+        favourites: bool | None = None
+        if self._view == "favs":
+            favourites = True
+        elif self._view == "non-favs":
+            favourites = False
+        rating_equal: int | None = None
+        rating_at_least: int | None = None
+        flt = self._rating_filter
+        if flt is not None and flt.stars > 0:
+            if flt.at_least:
+                rating_at_least = flt.stars
+            else:
+                rating_equal = flt.stars
+        return cast(
+            list[Any],
+            self._library.list_records(
+                search=self._search or None,
+                favourites=favourites,
+                rating_equal=rating_equal,
+                rating_at_least=rating_at_least,
+                order=self._order,
+            ),
+        )
+
     def _visible_rows(self) -> list[Any]:
-        """Every active record, in id order; filters arrive in later steps."""
-        rows: list[Any] = self._library.list_records(order="id")
-        return rows
+        """The skeleton's spelling of :meth:`_visible_records`."""
+        return self._visible_records()
 
     def _cursor_record(self) -> Any | None:
         table = self.query_one("#library-table", DataTable)
@@ -364,6 +414,29 @@ class LibraryScreen(ModalScreen[None]):
                 with contextlib.suppress(Exception):
                     table.scroll_to(y=old_scroll, animate=False, force=True)
         self._update_detail()
+        self._refresh_title()
+
+    def _refresh_title(self) -> None:
+        """Name the view, search, rating filter and order above the rows.
+
+        A short suffix on the title is enough to tell a narrowed view from
+        the whole library; the alternative -- a silent filter -- is how a
+        user comes to believe rows have been deleted.
+        """
+        parts = [f"{len(self._rows)} row(s)"]
+        if self._view == "favs":
+            parts.append("favourites only")
+        elif self._view == "non-favs":
+            parts.append("non-favourites only")
+        if self._search:
+            parts.append(f"search {_literal(self._search)}")
+        flt = self._rating_filter
+        if flt is not None and flt.stars > 0:
+            parts.append(f"rating {'≥' if flt.at_least else '='} {flt.stars}")
+        parts.append(f"sort {self._order}")
+        self.query_one("#library-title", Static).update(
+            "[b]Sysex library[/b] — " + " · ".join(parts)
+        )
 
     def _update_detail(self) -> None:
         """Show the highlighted record's provenance below the table."""
@@ -416,8 +489,225 @@ class LibraryScreen(ModalScreen[None]):
 
     # --- keys -------------------------------------------------------------
 
+    def _refuse_if_busy(self) -> bool:
+        """Whether a live chain owns the screen; names the refusal when so.
+
+        An interactive chain (import, capture, dedupe) owns the library until
+        it finishes. Annotation keys must not write under it, and a modal
+        opened before it started must not write when its callback lands.
+        """
+        if self._chain_live:
+            self._say("busy — a chain is live; action refused", refused=True)
+            return True
+        return False
+
+    def _require_favorites(self) -> bool:
+        """Whether the favourite and rating keys have a store to speak for.
+
+        The library rows themselves carry both flags, but a browser built
+        without a favourites store has no place to show or source them; say
+        so rather than writing annotations the user cannot see.
+        """
+        if self._favorites is None:
+            self._say("no favourites store", refused=True)
+            return True
+        return False
+
+    def _selected_record(self) -> Any | None:
+        record = self._cursor_record()
+        if record is None:
+            self._say("no record selected", refused=True)
+        return record
+
+    def action_toggle_favourite(self) -> None:
+        """Flip the highlighted row's favourite flag (``f``)."""
+        if self._refuse_if_busy() or self._require_favorites():
+            return
+        record = self._selected_record()
+        if record is None:
+            return
+        try:
+            state = self._library.toggle_favourite(record.id)
+        except (KeyError, ValueError) as exc:
+            self._say(_literal(exc), refused=True)
+            return
+        name = _literal(self._display.get(record.id, record.name))
+        self._refill_keeping_place()
+        self._say(f"{name}: {'favourite on' if state else 'favourite off'}")
+
+    def action_set_rating(self) -> None:
+        """Pick a rating from 0 to 5 for the highlighted row (``*``)."""
+        if self._refuse_if_busy() or self._require_favorites():
+            return
+        record = self._selected_record()
+        if record is None:
+            return
+        choices = [
+            "0 (none)" if stars == 0 else f"{stars} {'★' * stars}"
+            for stars in range(6)
+        ]
+
+        def done(value: int | None) -> None:
+            if value is None:
+                return
+            if self._refuse_if_busy():
+                return
+            try:
+                self._library.set_rating(record.id, value)
+            except (KeyError, ValueError) as exc:
+                self._say(_literal(exc), refused=True)
+                return
+            self._refill_keeping_place()
+            name = _literal(record.name)
+            self._say(f"{name}: rating {value if value else 'cleared'}")
+
+        self.app.push_screen(
+            ChoiceScreen("Rating (0-5)", choices, current=record.rating), done
+        )
+
+    def action_edit_tags(self) -> None:
+        """Replace the highlighted row's tags (``t``)."""
+        if self._refuse_if_busy():
+            return
+        record = self._selected_record()
+        if record is None:
+            return
+
+        def done(text: str | None) -> None:
+            if text is None:
+                return
+            if self._refuse_if_busy():
+                return
+            try:
+                self._library.set_tags(record.id, text)
+            except (KeyError, ValueError) as exc:
+                self._say(_literal(exc), refused=True)
+                return
+            self._refill_keeping_place()
+            self._say(f"{_literal(record.name)}: tags updated")
+
+        self.app.push_screen(
+            PromptScreen("Tags (comma separated):", record.tags), done
+        )
+
+    def action_edit_note(self) -> None:
+        """Replace the highlighted row's note (``n``)."""
+        if self._refuse_if_busy():
+            return
+        record = self._selected_record()
+        if record is None:
+            return
+
+        def done(text: str | None) -> None:
+            if text is None:
+                return
+            if self._refuse_if_busy():
+                return
+            try:
+                self._library.set_note(record.id, text)
+            except (KeyError, ValueError) as exc:
+                self._say(_literal(exc), refused=True)
+                return
+            self._refill_keeping_place()
+            self._say(f"{_literal(record.name)}: note updated")
+
+        self.app.push_screen(PromptScreen("Note:", record.note), done)
+
+    def action_search(self) -> None:
+        """Narrow by name (``/``); an empty prompt clears the search."""
+        if self._refuse_if_busy():
+            return
+
+        def done(text: str | None) -> None:
+            if text is None:
+                return
+            if self._refuse_if_busy():
+                return
+            needle = text.strip()
+            self._search = needle
+            self._refill_keeping_place()
+            self._say(
+                f"search: {_literal(needle)}" if needle else "search cleared"
+            )
+
+        self.app.push_screen(
+            PromptScreen("Search by name:", self._search), done
+        )
+
+    def action_rating_filter(self) -> None:
+        """Edit the rating filter (``V``); escape leaves it unchanged."""
+        if self._refuse_if_busy():
+            return
+        current = self._rating_filter or RatingFilter(stars=0, at_least=True)
+
+        def done(value: RatingFilter | None) -> None:
+            if value is None:
+                return
+            if self._refuse_if_busy():
+                return
+            self._rating_filter = value if value.stars > 0 else None
+            self._refill_keeping_place()
+            flt = self._rating_filter
+            if flt is None:
+                self._say("rating filter cleared")
+            else:
+                how = "at least" if flt.at_least else "exactly"
+                self._say(f"rating filter: {how} {flt.stars} star(s)")
+
+        self.app.push_screen(RatingFilterScreen(current), done)
+
+    def action_cycle_view(self) -> None:
+        """Cycle all → favourites → non-favourites → all (``v``)."""
+        if self._refuse_if_busy():
+            return
+        views = ("all", "favs", "non-favs")
+        self._view = views[(views.index(self._view) + 1) % len(views)]
+        self._refill_keeping_place()
+        labels = {
+            "all": "all records",
+            "favs": "favourites only",
+            "non-favs": "non-favourites only",
+        }
+        self._say(f"view: {labels[self._view]}")
+
+    # The siblings spell this two ways; both mean the one key.
+    action_cycle_views = action_cycle_view
+
+    def action_cycle_sort(self) -> None:
+        """Cycle id → name → rating → added → id (``s``)."""
+        if self._refuse_if_busy():
+            return
+        orders = ("id", "name", "rating", "added")
+        self._order = orders[(orders.index(self._order) + 1) % len(orders)]
+        self._refill_keeping_place()
+        self._say(f"sort: {self._order}")
+
+    action_sort_cycle = action_cycle_sort
+
     def action_close(self) -> None:
-        """Refuse mid-chain; closing is the only exit this skeleton has."""
+        """Back out one layer of view state, then close (``escape``)."""
+        if self._search:
+            self._search = ""
+            self._refill_keeping_place()
+            self._say("search cleared")
+            return
+        if self._rating_filter is not None and self._rating_filter.stars > 0:
+            self._rating_filter = None
+            self._refill_keeping_place()
+            self._say("rating filter cleared")
+            return
+        if self._view != "all":
+            self._view = "all"
+            self._refill_keeping_place()
+            self._say("view: all records")
+            return
+        if self._chain_live:
+            self._say("busy — a chain is live; close refused", refused=True)
+            return
+        self.dismiss(None)
+
+    def action_quit(self) -> None:
+        """Close outright (``q``), but never in the middle of a chain."""
         if self._chain_live:
             self._say("busy — a chain is live; close refused", refused=True)
             return
