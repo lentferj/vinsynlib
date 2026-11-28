@@ -53,6 +53,7 @@ vinsynlib/
   devchecks.py     checks that catch cross-project mistakes
   backup.py        the backup envelope: a versioned JSON container
   catalog.py       printed names, plus what has been read off the unit
+  syxdb.py         the shared sysex library: codecs, digests, the store
   livenames.py     names read off the unit, kept between runs
   render.py        table and progress rendering, without Textual
   build.py         which build is running: version, commit, tag
