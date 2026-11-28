@@ -16,6 +16,53 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
+## Unreleased
+
+nanosyned, ensqsqed and x5ded each shipped a copy of the same SQLite patch
+library. The copies agreed on everything that is not the instrument -- the
+schema, the duplicate tiers, the merge rule, the policy table, the browser
+keys -- and drifted at the edges. The agreement now lives here in one place:
+the store, the duplicate policy engine, the browser screen and the `.sqs`
+container reader. The wire format, the bit masks, the containers and the
+device flows stay project-side, where the manufacturer put them.
+
+- **One patch store, with the manufacturer's part injected (`syxdb.py`).**
+  `SyxLibrary` is the SQLite store the three siblings copied: WAL, a
+  `user_version` fence, one lock-holding connection, and the same `records`
+  table and indexes. A `RecordCodec` supplies what differs -- record size,
+  the name, the sound mask, optional FX bytes, an extra (ROM-remap) mask --
+  so the library owns the questions and the project owns the answers.
+  `sound_digest`, `full_digest` and the extra digest ask three different
+  questions; the `full` / `fx-only` / `remap` tiers are computed against
+  another row instead of stored in a column nobody needed. Duplicates are
+  grouped in the siblings' survivor order and merged by their rule (max
+  rating, favourite OR-ed, tags and note only where the survivor has none,
+  earliest import). `DuplicatePolicy`, `apply_policy` and `ImportRun` carry
+  the four policies -- bypass, discard-full, discard-sound, per-hit -- and
+  the keep-or-revert run out of three copies; `add_cli` supplies the `db-*`
+  flag group in the family's order.
+
+- **The browser screen, with the device left outside (`ui/library.py`).**
+  `LibraryScreen` is the flow all three wrote: the shared columns, the
+  `f * t n / V v s I c D i l w E esc` keys, import and dedupe chains, send,
+  preview, and the refusal while a chain is live. It talks to the project
+  through three Protocols -- `CaptureSource`, `Sender`, `Previewer` -- and
+  each capability is declared, never assumed: a read-mostly instrument can
+  offer capture and no write key. A send hands a frozen `SourceBank` to the
+  project's own executor, with the library's `favourite` and `rating`
+  annotations and a `library_selection` flag so the next screen can offer
+  the same filters; no write happens here, to the device or to the store.
+  `PreviewResult` is data, so a read-back that differs only in remap bits
+  is a remap, not a mismatch.
+
+- **The `.sqs` container reader (`sysex.py`).** The IFF walk and the
+  `F0`...`F7` split that three siblings wrote separately stop at the frame
+  boundary: an embedded stream comes back as frames with a whole /
+  truncated / empty verdict, a native MidiQuest body is refused rather
+  than guessed at, and no manufacturer ID, checksum table or instrument
+  knowledge lives here. The frames go back to the caller, because what a
+  message means is the project's question.
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

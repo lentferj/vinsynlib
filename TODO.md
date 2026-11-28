@@ -22,6 +22,17 @@ threshold this library was built for. The analysis, the constraints the
 module must satisfy, and the order of work are in §2.6; the reasoning and
 the risks are above it, and they still apply.
 
+## Status, 2026-11-28
+
+**Sysex-db centralization: adopted for the library.** The store, the
+duplicate policy engine, the browser screen and the `.sqs` container reader
+now live here on branch `sysex-db-lib`, following
+`docs/SYXDB-CENTRALIZATION.md`. Converting the three projects that each
+carried a copy (nanosyned, ensqsqed, x5ded), and giving the feature to the
+four siblings without one (rxved, p2ked, emorphed, kwsed), is deferred
+follow-up work -- one consumer at a time, as §3 does for the version-gate
+check. No consumer is touched on this branch.
+
 ---
 
 # 1. Code review, 2026-10-09

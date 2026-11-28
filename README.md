@@ -31,7 +31,9 @@ a change to one of them happens once instead of nine times.
 
 **In here:** how a preference is remembered, where a favourite lives, what
 an error says, which key means what, how a port list is printed, how a
-legend wraps.
+legend wraps. Stored SysEx libraries are here too -- the patch store and
+its duplicate policy, the browser screen, the `.sqs` reader -- because the
+three siblings who shipped one had each copied the same code.
 
 **In each project:** the wire format, the bank table, the meaning of a
 byte, the LCD glyphs.
@@ -53,8 +55,8 @@ vinsynlib/
   devchecks.py     checks that catch cross-project mistakes
   backup.py        the backup envelope: a versioned JSON container
   catalog.py       printed names, plus what has been read off the unit
-  syxdb.py         the shared sysex library: codecs, digests, the store
-  sysex.py         the .sqs container: embedded streams and F0-F7 frames
+  syxdb.py         the patch store: digests, duplicates, policy, one copy not three
+  sysex.py         the .sqs reader: extract frames, leave meaning to the codec
   livenames.py     names read off the unit, kept between runs
   render.py        table and progress rendering, without Textual
   build.py         which build is running: version, commit, tag
@@ -63,7 +65,7 @@ vinsynlib/
   ui/browser.py    BrowserApp, the AppProtocol implementation
   ui/protocol.py   the App contract screens depend on
   ui/work.py       worker infrastructure: busy gate, error set, idle-close
-  ui/library.py    the device adapters: capture, send and preview seams
+  ui/library.py    the browser screen: adapters declare their capabilities
   ui/confirm.py    a generic yes/no confirmation modal
   ui/report.py     a scrollable block of text, as a modal
   ui/prompt.py     a one-line modal text prompt
