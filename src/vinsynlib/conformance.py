@@ -40,6 +40,10 @@ What is checked, and why only these:
   its alias without a test noticing.
 * **Bindings.** The shared keys bind the shared actions. A tool that
   renames ``f`` has to say why, in its own test.
+* **The library.** The shared browser binds the library's own keys, and
+  none of them means something the family's browser already means on
+  another key. A library that moves ``send`` off ``i`` breaks the promise
+  that the same keypress does the same thing everywhere.
 * **The legend.** The shared blocks appear, in the shared order, and the
   tool's own hints sit in the one place the family leaves room for them --
   because a legend is a promise about which keys work, and a promise that
@@ -62,9 +66,11 @@ from . import spec
 from .terms import FAMILY, Terminology
 
 __all__ = [
+    "LIBRARY_KEYS",
     "check_bindings",
     "check_flags",
     "check_legend",
+    "check_library_screen",
     "check_terms",
 ]
 
@@ -217,6 +223,112 @@ def check_bindings(
             f"{key.action} is not reachable from {key.key}; it is bound to "
             f"{elsewhere}"
         )
+    return problems
+
+
+#: The shared library browser's bindings, in ``BINDINGS`` order. These are
+#: Textual binding names -- ``asterisk`` and ``slash`` are what a binding
+#: declares, even though the legend prints ``*`` and ``/``. ``escape`` and
+#: ``q`` are deliberately absent: closing a modal is Textual's business and
+#: every screen is free to spell it its own way. Kept here rather than
+#: imported from :mod:`vinsynlib.ui.library` so a tool with no terminal UI
+#: can still run the conformance checks without the ``ui`` extra.
+LIBRARY_KEYS: tuple[tuple[str, str], ...] = (
+    ("f", "toggle_favourite"),
+    ("asterisk", "set_rating"),
+    ("t", "edit_tags"),
+    ("n", "edit_note"),
+    ("slash", "search"),
+    ("V", "rating_filter"),
+    ("v", "cycle_view"),
+    ("s", "cycle_sort"),
+    ("w", "toggle_write_gate"),
+    ("I", "import"),
+    ("c", "capture"),
+    ("D", "dedupe"),
+    ("i", "send"),
+    ("l", "preview"),
+    ("a", "toggle_auto_preview"),
+    ("p", "toggle_auto_play"),
+    ("E", "erase"),
+)
+
+
+def _library_collisions(have: dict[str, str]) -> list[str]:
+    """Keys that make one action mean something in two tables at once."""
+    family = _shared("browser", favourites=True, channel=True, select=True)
+    family_by_action = {key.action: key.key for key in family}
+    family_by_key = {key.key for key in family}
+    library_by_action = {action: key for key, action in LIBRARY_KEYS}
+    library_by_key = {key for key, _ in LIBRARY_KEYS}
+
+    problems: list[str] = []
+    for screen_key, bound_action in have.items():
+        family_key = family_by_action.get(bound_action)
+        library_key = library_by_action.get(bound_action)
+        owners: list[str] = []
+        if screen_key in library_by_key and family_key not in (
+            None,
+            screen_key,
+        ):
+            owners.append(f"the family binds {bound_action} to {family_key}")
+        if screen_key in family_by_key and library_key not in (
+            None,
+            screen_key,
+        ):
+            owners.append(f"the library binds {bound_action} to {library_key}")
+        if owners:
+            problems.append(
+                f"{screen_key} collides with a shared key: it is bound to "
+                f"{bound_action}, while " + " and ".join(owners)
+            )
+    return problems
+
+
+def check_library_screen(screen_class: Any) -> list[str]:
+    """The library's keys bind the library's actions, or say why not.
+
+    A consumer's screen inherits these bindings and may add its own. What it
+    may not do is take a shared key for something else, or move a shared
+    action onto another key: the library is the one place where every tool
+    claims to behave the same, so a keypress that means ``send`` here and
+    ``capture`` there is a promise broken.
+
+    Collisions use the same family table as :func:`check_bindings`. A key
+    and an action that agree on both sides are not a collision -- ``t``
+    means tags in the browser and in the library -- so the check reports an
+    action that belongs to one table being reached from a key that belongs
+    to the other. That is the drift a subclass can introduce without ever
+    dropping a shared key.
+    """
+    have = _bindings_of(screen_class)
+    problems: list[str] = []
+
+    for key, action in LIBRARY_KEYS:
+        bound = have.get(key)
+        if bound is None:
+            problems.append(
+                f"{key} is not bound; the library binds it to {action}"
+            )
+        elif bound != action:
+            problems.append(
+                f"{key} is bound to {bound}; the library binds it to {action}"
+            )
+
+    # The action side, as in `check_bindings`: a renamed key leaves the
+    # shared action unbound, and saying where it went is the useful part.
+    where: dict[str, list[str]] = {}
+    for screen_key, bound_action in have.items():
+        where.setdefault(bound_action, []).append(screen_key)
+    for key, action in LIBRARY_KEYS:
+        if key in where.get(action, []):
+            continue
+        elsewhere = ", ".join(sorted(where.get(action, []))) or "nothing"
+        problems.append(
+            f"{action} is not reachable from {key}; it is bound to {elsewhere}"
+        )
+
+    problems.extend(_library_collisions(have))
     return problems
 
 

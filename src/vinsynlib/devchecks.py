@@ -33,6 +33,12 @@ the sibling the function was ported from, and it would have raised
 **A project's public vocabulary must be declared.** A tool that has not
 said what its instrument calls a stored sound has not finished being part
 of this family, and a default would let it drift unnoticed.
+
+**A codec's two masks must not overlap.** The sound digest and the extra
+digest are supposed to be two answers to two questions. A bit cleared by
+both is zeroed twice instead of once -- the mark of two manufacturer tables
+silently disagreeing -- and the looser key stops meaning what the codec
+claims it means.
 """
 
 from __future__ import annotations
@@ -44,9 +50,13 @@ import os
 import sys
 from collections.abc import Iterable, Iterator, Sequence
 
+from . import syxdb
+
 __all__ = [
     "FAMILY_THIRD_PARTY",
+    "check_codec",
     "check_foreign_imports",
+    "codec_masks_disjoint",
     "config_saves_without_path",
     "foreign_imports",
     "iter_test_sources",
@@ -447,4 +457,69 @@ def release_parts_drift(entry_path: str) -> list[str]:
             lineterm="",
         )
     )
+    return problems
+
+
+# --- the record-codec invariants -----------------------------------------
+#
+# The masks are the manufacturer's part of the store. A consumer writes them
+# from a hardware table, where a mis-copied range still produces records and
+# digests -- just the wrong ones. These checks need only the codec object,
+# so a project can run them in a test without a database or a device.
+
+
+def codec_masks_disjoint(codec: syxdb.RecordCodec, kind: str) -> list[str]:
+    """The sound and extra masks must not clear the same bit.
+
+    The sound digest clears the sound mask; the extra digest clears that
+    mask and then the extra one. A bit named in both is zeroed twice, which
+    is the mark of two tables disagreeing rather than a deliberate looser
+    key, and makes the two digests agree by accident.
+    """
+    extra = codec.extra_mask(kind)
+    if extra is None:
+        return []
+    sound = codec.sound_mask(kind)
+    if not sound.overlaps(extra):
+        return []
+    shared = ", ".join(
+        str(bit) for bit in sorted(set(sound.bits()) & set(extra.bits()))
+    )
+    return [
+        f"{kind}: the sound mask and the extra mask both clear bit(s) "
+        f"{shared}; overlapping masks zero the same bits twice and corrupt "
+        "the digests"
+    ]
+
+
+def check_codec(codec: syxdb.RecordCodec) -> list[str]:
+    """Every kind must be one the library can actually fingerprint.
+
+    Each check here is a way a codec can pass its own unit tests and still
+    leave the library useless: a width that admits no record, a sound mask
+    that clears nothing (making every record a duplicate), an FX tier with
+    no bytes to compare, and two masks that answer the same question.
+    """
+    problems: list[str] = []
+    for kind, spec in codec.kinds.items():
+        if spec.record_bytes <= 0:
+            problems.append(
+                f"{kind}: record_bytes is {spec.record_bytes}; a kind must "
+                "declare a positive width"
+            )
+        if codec.sound_mask(kind).is_empty():
+            problems.append(
+                f"{kind}: the sound mask clears no bits; every record of "
+                "this kind would be a duplicate"
+            )
+        problems.extend(codec_masks_disjoint(codec, kind))
+        # Only the length of the FX slice is in question, so an all-zero
+        # record of the declared width answers it without a device.
+        if spec.record_bytes > 0:
+            fx = codec.fx_bytes(bytes(spec.record_bytes), kind)
+            if fx is not None and not fx:
+                problems.append(
+                    f"{kind}: fx_bytes returned no bytes; an empty FX tier "
+                    "cannot tell an FX-only duplicate from a full one"
+                )
     return problems
