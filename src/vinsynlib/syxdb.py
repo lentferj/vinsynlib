@@ -734,7 +734,7 @@ class SelectionFilter:
     search: str = ""
     favs: bool | None = None
     rating_at_least: int | None = None
-    rating_exactly: int | None = None
+    rating_equal: int | None = None
 
     def matches(self, record: SyxRecord) -> bool:
         """Whether one row answers every question this filter asks.
@@ -751,8 +751,7 @@ class SelectionFilter:
                 or record.rating >= self.rating_at_least
             )
             and (
-                self.rating_exactly is None
-                or record.rating == self.rating_exactly
+                self.rating_equal is None or record.rating == self.rating_equal
             )
         )
 
@@ -773,7 +772,7 @@ def selection_of(args: argparse.Namespace) -> SelectionFilter:
         search=getattr(args, "search", None) or "",
         favs=favs,
         rating_at_least=getattr(args, "rating_at_least", None),
-        rating_exactly=getattr(args, "rating_exactly", None),
+        rating_equal=getattr(args, "rating_exactly", None),
     )
 
 

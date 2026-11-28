@@ -292,7 +292,7 @@ def test_conflicting_selection_flags_are_an_argparse_error(
         ),
         (
             ["--rating-exactly", "0"],
-            SelectionFilter(rating_exactly=0),
+            SelectionFilter(rating_equal=0),
         ),
         (
             ["--search", "pad", "--favs", "--rating-at-least", "3"],
@@ -399,7 +399,7 @@ def test_rating_exactly(
     exact: int | None, rating: int, expected: bool
 ) -> None:
     assert (
-        SelectionFilter(rating_exactly=exact).matches(_record(rating=rating))
+        SelectionFilter(rating_equal=exact).matches(_record(rating=rating))
         is expected
     )
 
@@ -418,7 +418,7 @@ def test_every_question_must_be_answered(
     name: str, favourite: bool, rating: int, expected: bool
 ) -> None:
     selection = SelectionFilter(
-        search="pad", favs=True, rating_at_least=3, rating_exactly=4
+        search="pad", favs=True, rating_at_least=3, rating_equal=4
     )
     record = _record(name=name, favourite=favourite, rating=rating)
     assert selection.matches(record) is expected
