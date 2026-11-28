@@ -48,7 +48,16 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Static
 
 from .. import favorites as favorites_module
-from ..syxdb import SyxLibrary
+from ..syxdb import (
+    TIER_TEXT,
+    Ask,
+    DuplicatePolicy,
+    ImportRun,
+    Skip,
+    SyxLibrary,
+    apply_policy,
+)
+from .confirm import ConfirmScreen
 from .modals import ChoiceScreen, RatingFilter, RatingFilterScreen
 from .prompt import PromptScreen
 from .protocol import AppProtocol
@@ -60,12 +69,14 @@ __all__ = [
     "PREVIEW_REMAP",
     "PREVIEW_VERIFIED",
     "CaptureSource",
+    "DryRunResult",
     "LibraryScreen",
     "PreviewResult",
     "Previewer",
     "Sender",
     "SourceBank",
     "SourceRow",
+    "dry_run_import",
 ]
 
 #: The read-back matched the record byte for byte.
@@ -164,6 +175,97 @@ class Previewer(Protocol):
     def preview(self, record: bytes, kind: str) -> PreviewResult: ...
 
 
+class _ImportConfirmScreen(ConfirmScreen):
+    """One duplicate question, with a stop key that is not a discard.
+
+    The base dialog treats ``escape`` as "no". An import needs a third
+    answer: ``q``/``escape`` ends the whole chain with a keep-or-revert
+    offer, while ``n`` only drops the incoming row. The distinction lives
+    on the screen instance, so a callback can tell a stop from a discard
+    without reading the dismissed value twice.
+    """
+
+    BINDINGS: ClassVar[list[Any]] = [
+        Binding("y", "confirm", "Insert"),
+        Binding("n", "cancel", "Discard"),
+        Binding("escape", "stop", "Stop import"),
+        Binding("q", "stop", "Stop import"),
+    ]
+
+    def __init__(self, prompt: str) -> None:
+        super().__init__(prompt, confirm="Insert", cancel="Discard")
+        self.stopped = False
+
+    def action_stop(self) -> None:
+        self.stopped = True
+        self.dismiss(False)
+
+
+class DryRunResult(ImportRun):
+    """An ImportRun ledger for a walk that wrote nothing.
+
+    There are no inserted ids to revert, so ``would_insert`` carries the
+    count a CLI reports in their place. The ``skipped`` and ``asked``
+    ledgers are the real ones a live run fills; callers can read both
+    shapes the same way.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.would_insert = 0
+
+    def record_would_insert(self) -> None:
+        """Count a row the walk would have stored, without storing it."""
+        self.would_insert += 1
+
+
+def dry_run_import(
+    library: Any, rows: list[SourceRow], policy: DuplicatePolicy
+) -> DryRunResult:
+    """Walk an import and report its decisions without writing a row.
+
+    Duplicate lookup still runs, so a dry run answers the question that
+    matters: how many rows would be stored, skipped or asked about. An
+    ``Ask`` is counted when it would be raised, not answered -- the whole
+    point of a dry run is that no human is asked anything. Bypass skips
+    lookup entirely, exactly as a live run does.
+    """
+    result = DryRunResult()
+    for row in rows:
+        matches = (
+            []
+            if policy is DuplicatePolicy.BYPASS
+            else library.find_matches(row.record, row.kind)
+        )
+        decision = apply_policy(matches, policy)
+        if isinstance(decision, Skip):
+            result.skipped.append(decision)
+        elif isinstance(decision, Ask):
+            result.asked.append(decision)
+        else:
+            result.record_would_insert()
+    return result
+
+
+def _duplicate_prompt(number: int, row: SourceRow, match: Any) -> str:
+    """One per-hit question: the incoming row, the hit and why it hit.
+
+    The number is the source slot when the project gave one, otherwise the
+    row's place in this import. Stating both names is what makes a rename
+    visible: a sound-only match with a different label is still a choice
+    the user should make knowingly.
+    """
+    tier_text = TIER_TEXT.get(match.tier, match.tier)
+    if match.names_differ:
+        tier_text += "; names differ"
+    slot = row.slot if row.slot is not None else number
+    return (
+        f"Keep row {slot} '{_literal(row.name)}'? "
+        f"matches row {match.row.id} '{_literal(match.row.name)}': "
+        f"{tier_text} · q/esc stops the import"
+    )
+
+
 def _literal(text: Any) -> str:
     """Stored text as markup that renders as itself, never as a tag."""
     return markup_escape(str(text))
@@ -216,6 +318,21 @@ class LibraryScreen(ModalScreen[None]):
     so toggling an annotation does not jump the cursor.
     """
 
+    #: The family's four policies, in the order the screen offers them. The
+    #: safe per-hit answer is first so a plain enter never discards anything.
+    _POLICY_CHOICES: ClassVar[tuple[str, ...]] = (
+        "Insert, checking for duplicates (ask per duplicate)",
+        "Insert without checking (--no-dupe-check)",
+        "Skip 100% duplicates",
+        "Skip all duplicates of the same sound",
+    )
+    _POLICIES: ClassVar[tuple[DuplicatePolicy, ...]] = (
+        DuplicatePolicy.PER_HIT,
+        DuplicatePolicy.BYPASS,
+        DuplicatePolicy.DISCARD_FULL,
+        DuplicatePolicy.DISCARD_SOUND,
+    )
+
     BINDINGS: ClassVar[list[Any]] = [
         Binding("f", "toggle_favourite", "Favourite"),
         Binding("asterisk", "set_rating", "Rating"),
@@ -225,6 +342,7 @@ class LibraryScreen(ModalScreen[None]):
         Binding("V", "rating_filter", "Rating filter"),
         Binding("v", "cycle_view", "View"),
         Binding("s", "cycle_sort", "Sort"),
+        Binding("I", "import", "Import"),
         Binding("escape", "close", "Close"),
         Binding("q", "quit", "Close"),
     ]
@@ -255,6 +373,7 @@ class LibraryScreen(ModalScreen[None]):
         send_handler: Callable[[SourceBank], None] | None = None,
         previewer: Previewer | None = None,
         capture_source: CaptureSource | None = None,
+        import_source: Callable[[], list[SourceRow]] | None = None,
         ui_state_path: str | None = None,
         **kwargs: Any,
     ) -> None:
@@ -265,6 +384,10 @@ class LibraryScreen(ModalScreen[None]):
         self._send_handler = send_handler
         self._previewer = previewer
         self._capture_source = capture_source
+        # The project picks files and parses them; this screen only walks
+        # the rows it hands back. None is a wiring gap, not a prompt to
+        # guess at a file dialog of our own.
+        self._import_source = import_source
         self._ui_state_path = ui_state_path
         self._rows: list[Any] = []
         self._display: dict[int, str] = {}
@@ -276,6 +399,9 @@ class LibraryScreen(ModalScreen[None]):
         self._order = "id"
         # Only a live chain sets this; opening the library never does.
         self._chain_live = False
+        # A stale callback from a finished (or unmounted) chain must not
+        # write under a new one; one token per run keeps them apart.
+        self._import_token: object | None = None
 
     @property
     def chain_live(self) -> bool:
@@ -684,6 +810,209 @@ class LibraryScreen(ModalScreen[None]):
 
     action_sort_cycle = action_cycle_sort
 
+    # --- import chain -------------------------------------------------------
+
+    def _choose_policy(
+        self, chosen: Callable[[DuplicatePolicy], None]
+    ) -> None:
+        """Ask the one question that decides the whole run.
+
+        The four labels are the family's own wording. The screen never
+        starts inserting here: the policy arrives in a callback, after the
+        user has actually chosen it.
+        """
+
+        def answered(index: int | None) -> None:
+            if index is None:
+                self._say("import cancelled")
+                return
+            if 0 <= index < len(self._POLICIES):
+                chosen(self._POLICIES[index])
+
+        self.app.push_screen(
+            ChoiceScreen(
+                "Duplicate policy", list(self._POLICY_CHOICES), current=0
+            ),
+            answered,
+        )
+
+    def action_import(self) -> None:
+        """Import rows from the project's source into the library (``I``)."""
+        if self._refuse_if_busy():
+            return
+        source = self._import_source
+        if source is None:
+            self._say(
+                "no import source: pass import_source= to LibraryScreen",
+                refused=True,
+            )
+            return
+        try:
+            rows = source()
+        except (OSError, ValueError) as exc:
+            self._say(
+                f"could not read import source: {_literal(exc)}", refused=True
+            )
+            return
+        if not rows:
+            self._say("nothing to import")
+            return
+        self._choose_policy(lambda policy: self._run_import(rows, policy))
+
+    def _run_import(  # noqa: C901, PLR0915 -- one walk, one state machine
+        self,
+        rows: list[SourceRow],
+        policy: DuplicatePolicy,
+        *,
+        apply: bool = True,
+    ) -> None:
+        """Apply one policy to ``rows``, asking per hit when it must.
+
+        Everything happens on the main thread, where the store lives. The
+        walk is recursive rather than a loop because a per-hit question is
+        a modal: each answer advances one hit, and one stop offers to keep
+        or undo exactly what this run wrote. A dry walk uses the same
+        policy engine and lookup but never inserts or opens a dialog, so
+        a CLI can report the same counts before committing to the run.
+        """
+        if not apply:
+            preview = dry_run_import(self._library, rows, policy)
+            self._say(
+                f"imported {preview.would_insert}, "
+                f"skipped {len(preview.skipped)}, "
+                f"asked {len(preview.asked)} (dry run)"
+            )
+            return
+
+        token = object()
+        self._import_token = token
+        self._chain_live = True
+        run = ImportRun()
+
+        def live() -> bool:
+            """Whether the run that opened these callbacks still owns us."""
+            return self._import_token is token
+
+        def insert(row: SourceRow) -> None:
+            """Store one row, with the annotations the source carried."""
+            record_id = self._library.insert_record(
+                row.record,
+                kind=row.kind,
+                source_slot=row.slot,
+                favourite=row.favourite,
+                rating=row.rating,
+            )
+            run.record_insert(record_id)
+            self._refill_keeping_place()
+
+        def finish(
+            *,
+            stopped: bool = False,
+            inserted: int | None = None,
+            reverted: int = 0,
+        ) -> None:
+            """Release the screen and report the run's three counts."""
+            if not live():
+                return
+            count = len(run.inserted_ids) if inserted is None else inserted
+            status = (
+                f"imported {count}, skipped {len(run.skipped)}, "
+                f"asked {len(run.asked)}"
+            )
+            if stopped:
+                result = (
+                    f"reverted {reverted}" if reverted else f"kept {count}"
+                )
+                status = f"stopped: {status} ({result} row(s))"
+            self._refill_keeping_place()
+            self._say(status)
+            self._chain_live = False
+            self._import_token = None
+
+        def ask_stop(resume: Callable[[], None]) -> None:
+            """Keep or revert this run's rows; cancelling resumes the hit."""
+            if not live():
+                return
+            count = len(run.inserted_ids)
+            if not count:
+                finish(stopped=True)
+                return
+            choices = [
+                f"keep the {count} row(s) already inserted",
+                f"revert the {count} row(s) this run inserted",
+            ]
+
+            def answered(index: int | None) -> None:
+                if not live():
+                    return
+                if index is None:
+                    resume()
+                elif index == 0:
+                    finish(stopped=True)
+                else:
+                    inserted = len(run.inserted_ids)
+                    reverted = run.revert(self._library)
+                    finish(stopped=True, inserted=inserted, reverted=reverted)
+
+            self.app.push_screen(
+                ChoiceScreen("Stop this import?", choices, current=0), answered
+            )
+
+        def advance(index: int) -> None:  # noqa: C901 -- modal walk, not a loop
+            """Decide one row, then hand on to the next."""
+            if not live():
+                return
+            if index >= len(rows):
+                finish()
+                return
+            row = rows[index]
+            matches = (
+                []
+                if policy is DuplicatePolicy.BYPASS
+                else self._library.find_matches(row.record, row.kind)
+            )
+            decision = apply_policy(matches, policy)
+            if isinstance(decision, Skip):
+                run.skipped.append(decision)
+                advance(index + 1)
+                return
+            if isinstance(decision, Ask):
+                run.asked.append(decision)
+                hits = decision.matches
+
+                def ask_hit(hit: int) -> None:
+                    if not live():
+                        return
+                    if hit >= len(hits):
+                        insert(row)
+                        advance(index + 1)
+                        return
+                    match = hits[hit]
+                    screen = _ImportConfirmScreen(
+                        _duplicate_prompt(index + 1, row, match)
+                    )
+
+                    def on_answer(answer: bool | None) -> None:
+                        if not live():
+                            return
+                        if screen.stopped:
+                            ask_stop(lambda: ask_hit(hit))
+                            return
+                        if answer:
+                            ask_hit(hit + 1)
+                            return
+                        run.skipped.append(Skip(match, "discarded at prompt"))
+                        advance(index + 1)
+
+                    self.app.push_screen(screen, on_answer)
+
+                ask_hit(0)
+                return
+            insert(row)
+            advance(index + 1)
+
+        advance(0)
+
     def action_close(self) -> None:
         """Back out one layer of view state, then close (``escape``)."""
         if self._search:
@@ -715,3 +1044,4 @@ class LibraryScreen(ModalScreen[None]):
 
     def on_unmount(self) -> None:
         self._chain_live = False
+        self._import_token = None

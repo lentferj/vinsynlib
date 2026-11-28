@@ -12,10 +12,23 @@ from textual.app import App
 from textual.widgets import DataTable, Input, Static
 
 from vinsynlib import favorites
-from vinsynlib.syxdb import KindSpec, Mask, RecordCodec, SyxLibrary
+from vinsynlib.syxdb import (
+    DuplicatePolicy,
+    ImportRun,
+    KindSpec,
+    Mask,
+    RecordCodec,
+    SyxLibrary,
+)
 from vinsynlib.ui.browser import BrowserApp
-from vinsynlib.ui.library import LibraryScreen, _coerce_library
-from vinsynlib.ui.modals import RatingFilter
+from vinsynlib.ui.confirm import ConfirmScreen
+from vinsynlib.ui.library import (
+    LibraryScreen,
+    SourceRow,
+    _coerce_library,
+    dry_run_import,
+)
+from vinsynlib.ui.modals import ChoiceScreen, RatingFilter
 
 
 class CallbackApp(BrowserApp):
@@ -476,3 +489,337 @@ async def test_title_reports_view_search_filter_and_sort() -> None:
     assert "search Patch" in title
     assert "rating = 2" in title
     assert "sort rating" in title
+
+
+# --- import chain ------------------------------------------------------------
+
+
+class ImportCodec(RecordCodec):
+    """One six-byte kind with a name, a remap byte, FX and a volatile byte.
+
+    The sound mask ignores the name and FX, so a rename or a new FX setting
+    is still the same sound. The extra mask also ignores byte 2, making a
+    change there a ROM remap. Byte 5 is ignored by neither mask, so a
+    change there is a foreign record rather than any kind of duplicate.
+    """
+
+    kinds = {"patch": KindSpec("patch", 6)}
+
+    def name(self, record: bytes, kind: str) -> str:
+        return record[:2].decode("ascii")
+
+    def sound_mask(self, kind: str) -> Mask:
+        return Mask((0, 16), (24, 16))
+
+    def extra_mask(self, kind: str) -> Mask:
+        return Mask((0, 16), (16, 8))
+
+    def fx_bytes(self, record: bytes, kind: str) -> bytes:
+        return record[3:5]
+
+
+def _import_store() -> SyxLibrary:
+    """A store holding one row whose stored label differs from the record."""
+    store = SyxLibrary(":memory:", codec=ImportCodec())
+    store.insert_record(
+        b"AB\x01\x02\x03\x00", kind="patch", name="Stored", source_slot=1
+    )
+    return store
+
+
+FULL = SourceRow("Full", b"AB\x01\x02\x03\x00", "patch", slot=1)
+FX_ONLY = SourceRow("FX", b"AB\x01\x09\x08\x00", "patch", slot=2)
+REMAP = SourceRow("Remap", b"AB\x09\x02\x03\x00", "patch", slot=3)
+FRESH = SourceRow("Fresh", b"EF\x07\x02\x03\x01", "patch", slot=4)
+
+
+async def _pick_policy(pilot: Any, index: int) -> None:
+    """Confirm the ``index``-th policy on the ChoiceScreen."""
+    for _ in range(index):
+        await pilot.press("down")
+    await pilot.press("enter")
+    await pilot.pause()
+
+
+async def test_i_is_refused_without_an_import_source() -> None:
+    screen = LibraryScreen(_import_store())
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        assert "import source" in app.last_status
+        assert app.last_status_refused is True
+        assert pilot.app.screen is screen
+
+
+async def test_i_is_refused_while_a_chain_is_live() -> None:
+    screen = LibraryScreen(_import_store(), import_source=lambda: [FRESH])
+    screen._chain_live = True
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        assert "chain" in app.last_status
+        assert app.last_status_refused is True
+        assert pilot.app.screen is screen
+
+
+async def test_empty_source_says_nothing_to_import() -> None:
+    screen = LibraryScreen(_import_store(), import_source=lambda: [])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        assert app.last_status == "nothing to import"
+        assert pilot.app.screen is screen
+
+
+async def test_policy_choice_names_all_four_family_options() -> None:
+    screen = LibraryScreen(_import_store(), import_source=lambda: [FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        modal = cast(ChoiceScreen, pilot.app.screen)
+        assert modal._choices == [
+            "Insert, checking for duplicates (ask per duplicate)",
+            "Insert without checking (--no-dupe-check)",
+            "Skip 100% duplicates",
+            "Skip all duplicates of the same sound",
+        ]
+
+
+async def test_bypass_inserts_all_rows_without_prompts() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert "imported 2, skipped 0, asked 0" in pilot.app.last_status
+        assert screen.chain_live is False
+        assert screen.query_one("#library-table", DataTable).row_count == 3
+
+
+async def test_discard_full_skips_a_full_duplicate() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 2)
+        assert store.count() == 2
+        assert "imported 1, skipped 1, asked 0" in pilot.app.last_status
+        assert pilot.app.screen is screen
+
+
+async def test_discard_sound_skips_fx_only_duplicates_too() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FX_ONLY, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 3)
+        assert store.count() == 2
+        assert "imported 1, skipped 1, asked 0" in pilot.app.last_status
+        assert pilot.app.screen is screen
+
+
+async def test_per_hit_yes_inserts_and_names_the_tier() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FX_ONLY, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        modal = cast(ConfirmScreen, pilot.app.screen)
+        assert isinstance(modal, ConfirmScreen)
+        prompt = str(modal.query_one("#confirm-prompt").render())
+        assert "Keep row 2 'FX'?" in prompt
+        assert "same sound, FX settings differ" in prompt
+        assert "names differ" in prompt
+        assert "q/esc stops the import" in prompt
+        assert screen.chain_live is True
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+        assert screen.chain_live is False
+
+
+async def test_per_hit_no_discards_the_row() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        await pilot.press("n")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 2
+        assert "imported 1, skipped 1, asked 1" in pilot.app.last_status
+        assert screen.chain_live is False
+
+
+@pytest.mark.parametrize("index", [2, 3])
+async def test_remap_match_forces_a_prompt_under_discard_policies(
+    index: int,
+) -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [REMAP, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, index)
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        prompt = str(pilot.app.screen.query_one("#confirm-prompt").render())
+        assert "sample references differ" in prompt
+        await pilot.press("y")
+        await pilot.pause()
+        assert store.count() == 3
+        assert "asked 1" in pilot.app.last_status
+
+
+async def test_stop_keeps_the_rows_already_inserted() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        await pilot.press("y")
+        await pilot.pause()
+        await pilot.press("q")
+        await pilot.pause()
+        modal = cast(ChoiceScreen, pilot.app.screen)
+        assert "keep the 1 row(s) already inserted" in modal._choices
+        assert "revert the 1 row(s) this run inserted" in modal._choices
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 2  # the original row plus the one kept
+        assert screen.chain_live is False
+        assert "stopped:" in pilot.app.last_status
+        assert "kept 1 row(s)" in pilot.app.last_status
+
+
+async def test_stop_reverts_exactly_the_rows_this_run_inserted() -> None:
+    store = _import_store()
+    before = {row.id for row in store.list_records()}
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        await pilot.press("y")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert {row.id for row in store.list_records()} == before
+        assert screen.chain_live is False
+        assert "reverted 1 row(s)" in pilot.app.last_status
+
+
+async def test_stop_with_no_inserts_skips_the_keep_or_revert_choice() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        await pilot.press("q")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 1
+        assert screen.chain_live is False
+        assert "stopped:" in pilot.app.last_status
+
+
+async def test_import_carries_row_annotations() -> None:
+    store = _import_store()
+    carried = SourceRow(
+        "Fresh", FRESH.record, "patch", slot=8, favourite=True, rating=4
+    )
+    screen = LibraryScreen(store, import_source=lambda: [carried])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        inserted = [
+            row for row in store.list_records() if row.source_slot == 8
+        ]
+        assert len(inserted) == 1
+        assert inserted[0].favourite is True
+        assert inserted[0].rating == 4
+
+
+async def test_dry_run_import_counts_without_writing() -> None:
+    store = _import_store()
+    preview = dry_run_import(
+        store,
+        [FULL, FX_ONLY, FRESH],
+        DuplicatePolicy.DISCARD_FULL,
+    )
+    assert isinstance(preview, ImportRun)
+    assert preview.would_insert == 2
+    assert len(preview.skipped) == 1
+    assert len(preview.asked) == 0
+    assert not preview.inserted_ids
+    assert store.count() == 1
+
+    asked = dry_run_import(store, [FULL, FRESH], DuplicatePolicy.PER_HIT)
+    assert asked.would_insert == 1
+    assert len(asked.asked) == 1
+    assert store.count() == 1
+
+
+async def test_screen_dry_run_walks_without_prompts_or_inserts() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        screen._run_import(
+            [FULL, FRESH], DuplicatePolicy.DISCARD_FULL, apply=False
+        )
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 1
+        assert screen.chain_live is False
+        app = cast(CallbackApp, pilot.app)
+        assert "imported 1, skipped 1, asked 0 (dry run)" in app.last_status
