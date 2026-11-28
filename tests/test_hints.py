@@ -31,7 +31,7 @@ from textual.app import App, ComposeResult
 from textual.content import Content
 from textual.widgets import DataTable
 
-from vinsynlib.keys import CANONICAL_LEGEND, legend
+from vinsynlib.keys import CANONICAL_LEGEND, LEGEND_SEPARATOR, legend
 from vinsynlib.ui.hints import KeyHints, wrap_blocks
 
 
@@ -94,17 +94,95 @@ async def test_constructor_kwargs_reach_textual() -> None:
 
 
 async def test_the_legend_wraps_to_a_narrow_window() -> None:
-    """Wrapped, not truncated: a footer that silently drops its last keys
-    teaches the user those keys do not exist."""
+    """Wrapped, not truncated beyond the cap: a footer that silently drops
+    its last keys teaches the user those keys do not exist, so the cap
+    ends in a pointer instead."""
 
     async with LegendApp(CANONICAL_LEGEND).run_test() as pilot:
         widget = pilot.app.query_one(KeyHints)
         await pilot.resize_terminal(30, 12)
         await pilot.pause()
-        # The legend is now capped, so only the first lines survive; the
-        # pointer tells the user the rest exist.
         rendered = _text(widget)
-        assert len(rendered.splitlines()) <= KeyHints.MAX_LINES
+        lines = rendered.splitlines()
+        assert len(lines) <= KeyHints.MAX_LINES
+        # The pointer owns the end of the last line, and every line fits
+        # the width the widget wrapped to.
+        assert lines[-1].endswith(KeyHints.MORE)
+        assert all(
+            len(line) <= max(widget.size.width - 2, 20) for line in lines
+        )
+
+
+async def test_the_cap_never_shows_a_partial_hint() -> None:
+    """Every rendered line is whole hints joined by the separator,
+    optionally ending in the pointer. A separator that occurs *inside* a
+    hint must never be mistaken for one between hints, and no hint is
+    ever shown half-done."""
+
+    def whole_lines(blocks: tuple[str, ...]) -> set[str]:
+        return {
+            LEGEND_SEPARATOR.join(blocks[i : j + 1])
+            for i in range(len(blocks))
+            for j in range(i, len(blocks))
+        }
+
+    cases = (
+        CANONICAL_LEGEND,
+        # A hint of its own that contains the separator text.
+        ("alpha · omega", "beta", "gamma", "delta", "epsilon"),
+        # A hint too wide for a pointer line of its own: it is dropped
+        # whole, never cut.
+        ("a hint far too long to fit beside the pointer", "x y"),
+    )
+    for blocks in cases:
+        async with LegendApp(blocks).run_test() as pilot:
+            widget = pilot.app.query_one(KeyHints)
+            await pilot.pause()
+            allowed = whole_lines(blocks) | {KeyHints.MORE}
+            allowed |= {
+                run + " " + KeyHints.MORE for run in whole_lines(blocks)
+            }
+            for max_lines in (1, 2, 3):
+                widget.MAX_LINES = max_lines
+                # The widget's width is fixed, so no resize will
+                # re-render; do it directly, as on_resize would.
+                widget._render_hints()
+                await pilot.pause()
+                for line in _text(widget).splitlines():
+                    assert line in allowed, line
+
+
+async def test_a_pointer_wider_than_the_line_is_cut_not_wrapped() -> None:
+    """``MORE`` is documented as needing to fit the width: one that does
+    not is cut, and no hint is cut to make room for it."""
+
+    async with LegendApp(CANONICAL_LEGEND).run_test() as pilot:
+        widget = pilot.app.query_one(KeyHints)
+        widget.MORE = "…" * 40
+        # The widget's width is fixed, so no resize will re-render; do it
+        # directly.
+        widget._render_hints()
+        await pilot.pause()
+        lines = _text(widget).splitlines()
+        assert len(lines) <= KeyHints.MAX_LINES
+        assert all(
+            len(line) <= max(widget.size.width - 2, 20) for line in lines
+        )
+
+
+async def test_a_one_line_cap_still_points_at_the_rest() -> None:
+    """``MAX_LINES`` is overridable down to 1, where the whole legend is
+    the pointer line."""
+
+    async with LegendApp(CANONICAL_LEGEND).run_test() as pilot:
+        widget = pilot.app.query_one(KeyHints)
+        widget.MAX_LINES = 1
+        # The widget's width is fixed, so no resize will re-render; do it
+        # directly.
+        widget._render_hints()
+        await pilot.pause()
+        rendered = _text(widget)
+        assert len(rendered.splitlines()) == 1
         assert KeyHints.MORE in rendered
 
 

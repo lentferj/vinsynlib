@@ -25,8 +25,9 @@ Because an uncapped legend can eat half the screen on a narrow terminal,
 the widget now truncates at ``MAX_LINES`` lines, keeping the first lines
 and ending with an explicit pointer (``MORE``) to the full list. The
 pointer keeps the original concern addressed: no key is dropped silently,
-the user is told where the rest live. A legend that already fits is left
-untouched, pointer and all.
+the user is told where the rest live. Wrapping, not dropping, is still
+the rule the cap is cut by -- only whole hints are ever dropped, and a
+legend that already fits is left untouched.
 
 Three different constructors had grown up along the way: one read a module
 global, one took the blocks as an argument, one built them from the
@@ -52,13 +53,17 @@ class KeyHints(Static):
     """The legend, wrapped to the window and capped at ``MAX_LINES`` lines.
 
     A legend that already fits is rendered unchanged. One that would take
-    more than ``MAX_LINES`` lines is cut to ``MAX_LINES``, the last of
-    which ends with ``MORE`` so the user knows the rest exist.
+    more than ``MAX_LINES`` lines is cut to ``MAX_LINES`` *whole* hints,
+    the last of which ends with ``MORE`` so the user knows the rest
+    exist. The cut is made between blocks, never inside one.
     """
 
     # Cap on rendered lines. A class attribute so an app can override it.
     MAX_LINES = 2
-    # Pointer appended to the last rendered line when truncating.
+    # Pointer appended to the last rendered line when truncating. Keep it
+    # shorter than the narrowest width you support (the widget clamps at
+    # 20): a pointer wider than the line is cut, because nothing else --
+    # least of all a hint shown half-done -- is sacrificed for it.
     MORE = "… ? for all keys"
 
     DEFAULT_CSS = (
@@ -101,26 +106,45 @@ class KeyHints(Static):
             return
         more = self.MORE
         kept = lines[: max_lines - 1]
-        # Truncate the next wrapped line so the pointer fits on the last
-        # line; trim once more so nothing can overflow the width.
-        head = lines[max_lines - 1]
-        head = head[: max(width - len(more) - 1, 0)]
-        # Cut back to the last complete hint: never show a partial hint.
-        # Drop the incomplete tail after the final separator. If there is
-        # no separator at all (a single hint wider than the line) there is
-        # nothing to cut back to, so keep the width-based slice.
-        pos = head.rfind(self._separator)
-        if pos != -1:
-            head = head[:pos]
-        final = (head + " " + more)[:width]
-        kept.append(final)
+        # The blocks the cap leaves no room for: wrap_blocks is walked
+        # again, counting line breaks, so the kept lines stay
+        # byte-identical to an uncapped render and the first dropped
+        # block is found exactly. Cutting between blocks (rather than
+        # slicing the wrapped text and backing off to a separator) is
+        # what keeps a hint from ever being shown half-done, even when
+        # the separator occurs inside the text of a hint.
+        remaining: list[str] = []
+        line = 0
+        current = ""
+        for block in self._blocks:
+            if line >= max_lines - 1:
+                remaining.append(block)
+                continue
+            candidate = (
+                block if not current else current + self._separator + block
+            )
+            if len(candidate) > width and current:
+                line += 1
+                current = block
+                if line >= max_lines - 1:
+                    remaining.append(block)
+        # Pack as many whole hints as fit beside the pointer. The first
+        # hint that does not fit ends the line: it is not cut, and a
+        # later hint must not jump ahead of it.
+        room = max(width - len(more) - 1, 0)
+        current = ""
+        for block in remaining:
+            candidate = (
+                block if not current else current + self._separator + block
+            )
+            if len(candidate) > room:
+                break
+            current = candidate
+        final = current + " " + more if current else more
+        # Only a pointer wider than the line can still overflow; cut it
+        # rather than let it wrap and cost another line.
+        kept.append(final[:width])
         self.update("\n".join(kept))
-
-
-# Module-level aliases for callers that import the constants directly rather
-# than through ``KeyHints``. ``KeyHints`` remains the source of truth.
-MAX_LINES = KeyHints.MAX_LINES
-MORE = KeyHints.MORE
 
 
 def compose(blocks: Sequence[str], **kwargs: Any) -> ComposeResult:
