@@ -58,6 +58,7 @@ import hashlib
 import os
 import sqlite3
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -66,6 +67,7 @@ from typing import Any
 from . import favorites
 
 __all__ = [
+    "MAX_RATING",
     "SCHEMA_VERSION",
     "KindSpec",
     "Mask",
@@ -81,6 +83,9 @@ __all__ = [
 #: Bumped when the schema changes. A newer file is refused rather than
 #: guessed at, and an older one waits for the adopters' backfill migration.
 SCHEMA_VERSION = 1
+
+#: The family's star scale, shared by annotations and filters.
+MAX_RATING = 5
 
 #: Beside favorites.db, where every sibling's sysex library lives.
 _DB_NAME = "sysex-library.db"
@@ -124,6 +129,15 @@ CREATE INDEX IF NOT EXISTS records_name_key    ON records (kind, name_key);
 CREATE INDEX IF NOT EXISTS records_rating      ON records (rating DESC);
 CREATE INDEX IF NOT EXISTS records_active      ON records (active);
 """
+
+#: Listing orders. Every order has a unique secondary key so two scans of
+#: the same library agree, and none of these fragments ever comes from input.
+_ORDERS = {
+    "id": "id",
+    "name": "name_key, id",
+    "rating": "rating DESC, name_key, id",
+    "added": "imported_at DESC, id DESC",
+}
 
 
 @dataclass(frozen=True)
@@ -245,6 +259,25 @@ def sound_digest(record: bytes, kind: str, codec: RecordCodec) -> str:
 def full_digest(record: bytes) -> str:
     """SHA-256 hex of the raw record, for exact-byte comparisons."""
     return hashlib.sha256(record).hexdigest()
+
+
+def _extra_digest(record: bytes, kind: str, codec: RecordCodec) -> str:
+    """SHA-256 hex with the sound *and* extra masks cleared.
+
+    A codec with no extra mask has no looser key to offer, so it stores an
+    empty string rather than a second copy of :func:`sound_digest`: callers
+    can then tell "no remap tier" from "a remap tier that matched". Where
+    there is one, clearing both masks in the same bytearray keeps the extra
+    key a strict weakening of the sound key -- a rename can never split a
+    remap group.
+    """
+    extra = codec.extra_mask(kind)
+    if extra is None:
+        return ""
+    data = bytearray(masked_sound(record, kind, codec))
+    for bit in extra.bits():
+        data[bit >> 3] &= ~(1 << (bit & 7))
+    return hashlib.sha256(bytes(data)).hexdigest()
 
 
 def _kind_of(record: bytes, codec: RecordCodec) -> str:
@@ -441,10 +474,19 @@ class SyxLibrary:
     missing parent directory is created, ``:memory:`` is the one path that
     creates nothing, and a file written by a different schema is refused
     rather than migrated by guesswork.
+
+    ``codec`` is the manufacturer's half of the contract: the store owns the
+    annotations and the digests, but only the codec knows a record's width,
+    its name and its mask. It is optional because opening a file to inspect
+    or migrate it needs no codec, and :meth:`insert_record` refuses to guess
+    one when it does.
     """
 
-    def __init__(self, path: str | None = None) -> None:
+    def __init__(
+        self, path: str | None = None, *, codec: RecordCodec | None = None
+    ) -> None:
         self.path = path or _default_path()
+        self.codec = codec
         self._closed = False
         if self.path != ":memory:":
             os.makedirs(
@@ -507,3 +549,193 @@ class SyxLibrary:
         """Run a multi-row operation under the lock, committed once."""
         with self._db.transaction():
             yield
+
+    # --- writing -------------------------------------------------------------
+
+    def _codec_for_insert(self) -> RecordCodec:
+        """The codec an insert needs, refused clearly when absent."""
+        if self.codec is None:
+            raise ValueError(
+                "this library has no codec; pass codec= to SyxLibrary "
+                "before inserting records"
+            )
+        return self.codec
+
+    def insert_record(  # noqa: PLR0913 -- the provenance is the signature
+        self,
+        record: bytes | Sequence[int],
+        *,
+        kind: str,
+        source_kind: str = "",
+        source_path: str = "",
+        source_slot: int | None = None,
+        source_label: str = "",
+        name: str | None = None,
+        favourite: bool = False,
+        rating: int = 0,
+        tags: str = "",
+        note: str = "",
+    ) -> int:
+        """Store one record of ``kind`` and return its new row id.
+
+        The kind and the record's width are validated first, against the
+        codec's own ``KindSpec``: a record is exactly one declared width or
+        it is not that kind. A derived name is the instrument's own and is
+        only ``rstrip``-ed, so a name centred on the unit keeps its leading
+        spaces; a human-supplied name is stripped at both ends. Neither is
+        ever rewritten afterwards. ``name_key`` is the lower-case form of
+        what is stored, which is what display groups on.
+
+        The annotation fields default to an unmarked row. A device capture
+        passes the slot's current favourite entry, so the library keeps a
+        copy of the annotations the main browser already had -- a one-time
+        copy, not a link between two stores.
+        """
+        codec = self._codec_for_insert()
+        spec = codec.kinds.get(kind)
+        if spec is None:
+            raise ValueError(
+                f"unknown record kind {kind!r}; "
+                f"known kinds: {', '.join(sorted(codec.kinds))}"
+            )
+        data = bytes(record)
+        if len(data) != spec.record_bytes:
+            raise ValueError(
+                f"a {kind} record is {spec.record_bytes} bytes, "
+                f"not {len(data)}"
+            )
+        if not 0 <= rating <= MAX_RATING:
+            raise ValueError(
+                f"rating {rating} for a new record is outside 0-{MAX_RATING}"
+            )
+        if name is None:
+            label = codec.name(data, kind).rstrip()
+        else:
+            label = name.strip()
+        with self._db.transaction():
+            self._db.execute(
+                "INSERT INTO records "
+                "(kind, record, name, name_key, sound_digest, extra_digest, "
+                " full_digest, source_kind, source_path, source_slot, "
+                " source_label, imported_at, favourite, rating, tags, note) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    kind,
+                    data,
+                    label,
+                    label.lower(),
+                    sound_digest(data, kind, codec),
+                    _extra_digest(data, kind, codec),
+                    full_digest(data),
+                    source_kind,
+                    source_path,
+                    source_slot,
+                    source_label,
+                    time.time(),
+                    1 if favourite else 0,
+                    rating,
+                    tags,
+                    note,
+                ),
+            )
+            row = self._db.execute(
+                "SELECT last_insert_rowid() AS id"
+            ).fetchone()
+        if row is None:  # pragma: no cover -- the insert just ran
+            raise RuntimeError("sysex library lost the row it just wrote")
+        return int(row[0])
+
+    # --- reading -------------------------------------------------------------
+
+    def get(self, record_id: int) -> SyxRecord:
+        """One row by id, soft-hidden or not; a missing id is a KeyError."""
+        row = self._db.execute(
+            # The column list is a module constant; only the id is a value.
+            f"SELECT {_COLUMNS} FROM records WHERE id = ?",  # noqa: S608
+            (record_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"no library record with id {record_id}")
+        return _to_record(row)
+
+    def list_records(  # noqa: PLR0913 -- one keyword per filter is the API
+        self,
+        *,
+        kind: str | None = None,
+        search: str | None = None,
+        favourites: bool | None = None,
+        rating_equal: int | None = None,
+        rating_at_least: int | None = None,
+        order: str = "id",
+        inactive: bool = False,
+    ) -> list[SyxRecord]:
+        """Rows matching every given filter, in the requested order.
+
+        ``kind=None`` means every kind; ``search`` is a case-insensitive
+        substring match on the stored real name alone -- tags and notes are
+        annotations, not search fields, and treating them as such would make
+        a note about a patch look like a hit on its name. Python's own
+        ``lower`` is used deliberately: SQLite's is ASCII-only, and a name
+        can carry any character the instrument's encoding produced.
+
+        ``favourites`` is the three-way filter: ``None`` for all rows,
+        ``True`` for favourites and ``False`` for non-favourites. Soft-hidden
+        rows are left out unless ``inactive`` asks for them, but are always
+        reachable by :meth:`get`.
+        """
+        if order not in _ORDERS:
+            raise ValueError(
+                f"{order!r} is not an order; use one of "
+                f"{', '.join(sorted(_ORDERS))}"
+            )
+        where: list[str] = []
+        parameters: list[object] = []
+        if kind is not None:
+            where.append("kind = ?")
+            parameters.append(kind)
+        if not inactive:
+            where.append("active = 1")
+        if favourites is True:
+            where.append("favourite = 1")
+        elif favourites is False:
+            where.append("favourite = 0")
+        if rating_equal is not None:
+            where.append("rating = ?")
+            parameters.append(rating_equal)
+        if rating_at_least is not None:
+            where.append("rating >= ?")
+            parameters.append(rating_at_least)
+        clause = " AND ".join(where) or "1 = 1"
+        # Fixed clauses and a fixed order table; values are placeholders.
+        sql = (
+            f"SELECT {_COLUMNS} FROM records WHERE {clause} "  # noqa: S608
+            f"ORDER BY {_ORDERS[order]}"
+        )
+        rows = [
+            _to_record(row) for row in self._db.execute(sql, tuple(parameters))
+        ]
+        if search is not None:
+            needle = search.lower()
+            rows = [row for row in rows if needle in row.name.lower()]
+        return rows
+
+    def search(self, needle: str, **filters: Any) -> list[SyxRecord]:
+        """The positional spelling of :meth:`list_records`' name filter."""
+        return self.list_records(search=needle, **filters)
+
+    def count(self, *, kind: str | None = None, inactive: bool = False) -> int:
+        """How many rows exist, active ones by default."""
+        where: list[str] = []
+        parameters: list[object] = []
+        if kind is not None:
+            where.append("kind = ?")
+            parameters.append(kind)
+        if not inactive:
+            where.append("active = 1")
+        clause = " AND ".join(where) or "1 = 1"
+        row = self._db.execute(
+            # The clauses come from the fixed list above, never from input.
+            f"SELECT COUNT(*) AS total FROM records WHERE {clause}",  # noqa: S608
+            tuple(parameters),
+        ).fetchone()
+        return 0 if row is None else int(row[0])
