@@ -62,6 +62,7 @@ vinsynlib/
   ui/browser.py    BrowserApp, the AppProtocol implementation
   ui/protocol.py   the App contract screens depend on
   ui/work.py       worker infrastructure: busy gate, error set, idle-close
+  ui/library.py    the device adapters: capture, send and preview seams
   ui/confirm.py    a generic yes/no confirmation modal
   ui/report.py     a scrollable block of text, as a modal
   ui/prompt.py     a one-line modal text prompt
