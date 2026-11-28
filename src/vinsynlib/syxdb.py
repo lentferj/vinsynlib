@@ -62,7 +62,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from . import favorites
 
@@ -977,3 +977,119 @@ class SyxLibrary:
             )
         )
         return groups
+
+    # --- annotations ---------------------------------------------------------
+
+    def _require(self, record_id: int) -> sqlite3.Row:
+        """One row's existence (and current flag), refused by id when absent.
+
+        The setters share this so a missing row is a :class:`KeyError` named
+        for the id, whatever column is about to change. Only ``favourite`` is
+        fetched because that is the one field a toggle needs to read; every
+        setter writes a single column under the same lock.
+        """
+        row = self._db.execute(
+            "SELECT id, favourite FROM records WHERE id = ?", (record_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"no library record with id {record_id}")
+        return cast(sqlite3.Row, row)
+
+    def set_favourite(self, record_id: int, favourite: bool = True) -> None:
+        """Mark one row favourite or not, leaving every other field alone."""
+        with self._db.transaction():
+            self._require(record_id)
+            self._db.execute(
+                "UPDATE records SET favourite = ? WHERE id = ?",
+                (1 if favourite else 0, record_id),
+            )
+
+    def toggle_favourite(self, record_id: int) -> bool:
+        """Flip one row's favourite flag and report its new state.
+
+        The whole read-modify-write happens under one transaction, so two
+        workers toggling the same row cannot lose a flip. Only the flag is
+        written: a row hidden with :meth:`set_active` stays hidden.
+        """
+        with self._db.transaction():
+            row = self._require(record_id)
+            favourite = not bool(row["favourite"])
+            self._db.execute(
+                "UPDATE records SET favourite = ? WHERE id = ?",
+                (1 if favourite else 0, record_id),
+            )
+        return favourite
+
+    def set_rating(self, record_id: int, rating: int) -> None:
+        """Rate one row from zero to :data:`MAX_RATING`, favourite or not.
+
+        The bounds are checked before the row is touched, so an invalid
+        score leaves the stored rating exactly as it was.
+        """
+        if not 0 <= rating <= MAX_RATING:
+            raise ValueError(
+                f"rating {rating} for record {record_id} is outside "
+                f"0-{MAX_RATING}"
+            )
+        with self._db.transaction():
+            self._require(record_id)
+            self._db.execute(
+                "UPDATE records SET rating = ? WHERE id = ?",
+                (rating, record_id),
+            )
+
+    def set_tags(self, record_id: int, tags: str) -> None:
+        """Replace one row's tags, leaving its note and rating alone."""
+        with self._db.transaction():
+            self._require(record_id)
+            self._db.execute(
+                "UPDATE records SET tags = ? WHERE id = ?", (tags, record_id)
+            )
+
+    def set_note(self, record_id: int, note: str) -> None:
+        """Replace one row's note, leaving its tags and rating alone."""
+        with self._db.transaction():
+            self._require(record_id)
+            self._db.execute(
+                "UPDATE records SET note = ? WHERE id = ?", (note, record_id)
+            )
+
+    def set_active(self, record_id: int, active: bool = True) -> None:
+        """Soft-hide or show one row without deleting it.
+
+        A hidden row is skipped by the default :meth:`list_records` and
+        :meth:`count` but is still reachable by :meth:`get` and by a toggle:
+        hiding is a view filter, not a loss of the user's work.
+        """
+        with self._db.transaction():
+            self._require(record_id)
+            self._db.execute(
+                "UPDATE records SET active = ? WHERE id = ?",
+                (1 if active else 0, record_id),
+            )
+
+    # --- rendering -----------------------------------------------------------
+
+    def display_names(self, rows: Sequence[SyxRecord]) -> dict[int, str]:
+        """Real names, with ``#n`` only where a name repeats among these rows.
+
+        The suffix is computed for the rows shown and never stored: ``n`` is
+        the row's 1-based rank by id within its ``name_key`` group, and it is
+        applied to every row of a duplicated name, including the first. A
+        single row with a twin elsewhere in the library therefore shows
+        plainly here, which is what "among the rows shown" means. Rank comes
+        from id rather than from the order rows arrive in, so two renders of
+        the same selection agree.
+        """
+        groups: dict[str, list[SyxRecord]] = {}
+        for row in rows:
+            groups.setdefault(row.name_key, []).append(row)
+        names: dict[int, str] = {}
+        for group in groups.values():
+            ordered = sorted(group, key=lambda row: row.id)
+            for rank, row in enumerate(ordered, start=1):
+                if len(ordered) == 1:
+                    names[row.id] = row.name
+                else:
+                    names[row.id] = f"{row.name} #{rank}"
+        return names
