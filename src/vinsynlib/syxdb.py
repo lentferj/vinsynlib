@@ -44,24 +44,86 @@ look like a new patch and a remap look like a foreign one.
 ``tier`` column and never needed it: the tier is only meaningful
 relative to another row, and that other row changes with the query.
 Computing it keeps the schema smaller and the answer honest.
+
+**The store is the user's work, so it is a versioned SQLite file.** WAL
+for crash safety, one lock-holding connection so a worker thread can read
+it without taking the process down, and a ``user_version`` fence that
+refuses a file this build cannot read rather than guessing at its columns.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
+import sqlite3
+import threading
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from typing import Any
+
+from . import favorites
 
 __all__ = [
+    "SCHEMA_VERSION",
     "KindSpec",
     "Mask",
     "RecordCodec",
+    "SyxLibrary",
+    "SyxRecord",
     "full_digest",
     "masked_sound",
     "sound_digest",
     "tier",
 ]
+
+#: Bumped when the schema changes. A newer file is refused rather than
+#: guessed at, and an older one waits for the adopters' backfill migration.
+SCHEMA_VERSION = 1
+
+#: Beside favorites.db, where every sibling's sysex library lives.
+_DB_NAME = "sysex-library.db"
+
+#: Every column, in the order :class:`SyxRecord` takes them.
+_COLUMNS = (
+    "id, kind, record, name, name_key, sound_digest, extra_digest, "
+    "full_digest, source_kind, source_path, source_slot, source_label, "
+    "imported_at, favourite, rating, tags, note, active"
+)
+
+#: The shared table, plus the queries this store actually makes: duplicate
+#: lookup, name search, rating order and live rows. ``extra_digest`` is
+#: nanosyned's ``remap_digest`` generalized -- the looser key over the bits a
+#: unit rewrites itself, empty when a codec declares no extra mask. There is
+#: deliberately no ``tier`` column: a tier relates two rows, see :func:`tier`.
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS records (
+    id           INTEGER PRIMARY KEY,
+    kind         TEXT    NOT NULL,
+    record       BLOB    NOT NULL,
+    name         TEXT    NOT NULL DEFAULT '',
+    name_key     TEXT    NOT NULL DEFAULT '',
+    sound_digest TEXT    NOT NULL DEFAULT '',
+    extra_digest TEXT    NOT NULL DEFAULT '',
+    full_digest  TEXT    NOT NULL DEFAULT '',
+    source_kind  TEXT    NOT NULL DEFAULT '',
+    source_path  TEXT    NOT NULL DEFAULT '',
+    source_slot  INTEGER,
+    source_label TEXT    NOT NULL DEFAULT '',
+    imported_at  REAL    NOT NULL DEFAULT 0,
+    favourite    INTEGER NOT NULL DEFAULT 0,
+    rating       INTEGER NOT NULL DEFAULT 0,
+    tags         TEXT    NOT NULL DEFAULT '',
+    note         TEXT    NOT NULL DEFAULT '',
+    active       INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS records_kind_sound ON records (kind, sound_digest);
+CREATE INDEX IF NOT EXISTS records_kind_extra  ON records (kind, extra_digest);
+CREATE INDEX IF NOT EXISTS records_name_key    ON records (kind, name_key);
+CREATE INDEX IF NOT EXISTS records_rating      ON records (rating DESC);
+CREATE INDEX IF NOT EXISTS records_active      ON records (active);
+"""
 
 
 @dataclass(frozen=True)
@@ -228,3 +290,220 @@ def tier(a: bytes, b: bytes, codec: RecordCodec) -> str:
         if codec.fx_bytes(a, kind) == codec.fx_bytes(b, kind)
         else "fx-only"
     )
+
+
+# --- rows --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SyxRecord:
+    """One stored record and everything known about it."""
+
+    id: int
+    kind: str
+    record: bytes
+    name: str
+    name_key: str
+    sound_digest: str
+    extra_digest: str
+    full_digest: str
+    source_kind: str
+    source_path: str
+    source_slot: int | None
+    source_label: str
+    imported_at: float
+    favourite: bool
+    rating: int
+    tags: str
+    note: str
+    active: bool
+
+
+def _to_record(row: sqlite3.Row) -> SyxRecord:
+    """A row as a frozen value, with SQLite's integers made into booleans.
+
+    The flags travel as 0/1 in the file, but every caller outside the store
+    asks ``row.favourite``, not ``row.favourite != 0``. Converting here once
+    keeps that lie in one place.
+    """
+    slot = row["source_slot"]
+    return SyxRecord(
+        id=int(row["id"]),
+        kind=str(row["kind"]),
+        record=bytes(row["record"]),
+        name=str(row["name"]),
+        name_key=str(row["name_key"]),
+        sound_digest=str(row["sound_digest"]),
+        extra_digest=str(row["extra_digest"]),
+        full_digest=str(row["full_digest"]),
+        source_kind=str(row["source_kind"]),
+        source_path=str(row["source_path"]),
+        source_slot=None if slot is None else int(slot),
+        source_label=str(row["source_label"]),
+        imported_at=float(row["imported_at"]),
+        favourite=bool(row["favourite"]),
+        rating=int(row["rating"]),
+        tags=str(row["tags"]),
+        note=str(row["note"]),
+        active=bool(row["active"]),
+    )
+
+
+# --- connection --------------------------------------------------------------
+
+
+class _Result:
+    """The rows of one statement, already fetched.
+
+    Handing back a live cursor would let it be iterated after the lock is
+    released, which is exactly the interleaving the lock exists to prevent.
+    Everything is read inside the lock; what comes out is an ordinary list.
+    """
+
+    __slots__ = ("rowcount", "rows")
+
+    def __init__(self, rows: list[Any], rowcount: int) -> None:
+        self.rows = rows
+        self.rowcount = rowcount
+
+    def fetchone(self) -> Any | None:
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self) -> list[Any]:
+        return self.rows
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self.rows)
+
+
+class _LockedConnection:
+    """A SQLite connection usable from more than one thread.
+
+    SQLite refuses cross-thread use by default, and that default is a silent
+    mine in a Textual application: the store opens on the main thread and a
+    background worker that so much as counts rows raises out of the worker.
+    One lock, held across each statement *and its fetch*, makes the next
+    worker find the database safe rather than fatal. Re-entrant, so a
+    statement inside :meth:`transaction` takes the lock again harmlessly.
+    """
+
+    def __init__(self, path: str) -> None:
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._closed = False
+
+    def execute(self, sql: str, parameters: Sequence[Any] = ()) -> _Result:
+        with self._lock:
+            cursor = self._db.execute(sql, parameters)
+            return _Result(cursor.fetchall(), cursor.rowcount)
+
+    def script(self, sql: str) -> None:
+        with self._lock:
+            self._db.executescript(sql)
+
+    def commit(self) -> None:
+        with self._lock:
+            self._db.commit()
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Run a block as one transaction, rolling back on any exception."""
+        with self._lock:
+            try:
+                yield
+            except BaseException:
+                self._db.rollback()
+                raise
+            self._db.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._db.close()
+            self._closed = True
+
+
+# --- store -------------------------------------------------------------------
+
+
+def _default_path() -> str:
+    """Beside the favorites database, as in the three sibling stores."""
+    return os.path.join(favorites.data_dir(), _DB_NAME)
+
+
+class SyxLibrary:
+    """A SQLite library of stored records, in its own file.
+
+    ``path`` is injectable so tests never touch the user's work; with no
+    path the store sits beside :mod:`vinsynlib.favorites`' database. A
+    missing parent directory is created, ``:memory:`` is the one path that
+    creates nothing, and a file written by a different schema is refused
+    rather than migrated by guesswork.
+    """
+
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path or _default_path()
+        self._closed = False
+        if self.path != ":memory:":
+            os.makedirs(
+                os.path.dirname(os.path.abspath(self.path)), exist_ok=True
+            )
+        self._db = _LockedConnection(self.path)
+        try:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._migrate()
+        except BaseException:
+            self._db.close()
+            raise
+
+    def _migrate(self) -> None:
+        """Create a fresh schema, or refuse one we do not understand.
+
+        ``user_version`` lives in the database header, so it is there to be
+        read even when the table itself is missing. It is read *before* any
+        DDL: the point of the fence is that a newer file is never written to.
+        """
+        row = self._db.execute("PRAGMA user_version").fetchone()
+        current = int(row[0]) if row is not None else 0
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"{self.path} was written by a newer sysex library "
+                f"(schema {current}, this build understands "
+                f"{SCHEMA_VERSION}). Refusing to touch it rather than risk "
+                "dropping columns it has and this does not."
+            )
+        if current:
+            raise NotImplementedError(
+                f"{self.path} has schema {current}, older than this build's "
+                f"{SCHEMA_VERSION}. Backfill migrations arrive with the "
+                "adopters; refusing to guess what the old file wrote."
+            )
+        self._db.script(_SCHEMA)
+        self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self._db.commit()
+
+    # --- lifecycle -----------------------------------------------------------
+
+    def close(self) -> None:
+        """Commit pending work and close; safe to call more than once."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._db.commit()
+        finally:
+            self._db.close()
+
+    def __enter__(self) -> SyxLibrary:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Run a multi-row operation under the lock, committed once."""
+        with self._db.transaction():
+            yield
