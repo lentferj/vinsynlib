@@ -54,6 +54,7 @@ vinsynlib/
   backup.py        the backup envelope: a versioned JSON container
   catalog.py       printed names, plus what has been read off the unit
   syxdb.py         the shared sysex library: codecs, digests, the store
+  sysex.py         the .sqs container: embedded streams and F0-F7 frames
   livenames.py     names read off the unit, kept between runs
   render.py        table and progress rendering, without Textual
   build.py         which build is running: version, commit, tag
