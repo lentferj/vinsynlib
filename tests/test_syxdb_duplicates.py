@@ -1,0 +1,401 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: Copyright (C) 2026  vinsynlib contributors
+#
+# This file is part of vinsynlib.
+#
+# vinsynlib is free software: you can redistribute it and/or modify it under
+# the terms of the GNU General Public License as published by the Free
+# Software Foundation, either version 2 of the License, or (at your option)
+# any later version.
+#
+# vinsynlib is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+# more details.
+
+"""Duplicate lookup, grouping and the merge rule.
+
+The tiers are about what changed between two records; the survivor and the
+merge are about which row keeps the user's annotations. Both are checked
+against hand-built expectations so a change in the mask or in the key
+order shows up here rather than in a consumer's import dialog.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+
+import pytest
+
+from vinsynlib import syxdb
+from vinsynlib.syxdb import (
+    KindSpec,
+    Mask,
+    RecordCodec,
+    SyxLibrary,
+    sound_digest,
+)
+
+PATCH = b"AB\x01\x02\x07"
+COMBI = b"CD\x00\x00\x01\x02\x07"
+
+
+class FakeCodec(RecordCodec):
+    """Two widths, an in-sound FX slice and one remappable bit.
+
+    The name is the first two bytes and lies inside the sound mask; the FX
+    bytes sit at 2:4 (patch) or 4:6 (combi), also masked, so editing them
+    makes an FX-only duplicate rather than a new sound. One tail bit is
+    declared extra: records differing there alone are a remap pair.
+    """
+
+    kinds = {
+        "patch": KindSpec("patch", 5, help="a small patch"),
+        "combi": KindSpec("combi", 7),
+    }
+    SOUND_MASKS = {
+        "patch": Mask((0, 16), (16, 16)),
+        "combi": Mask((0, 16), (32, 16)),
+    }
+    EXTRA_MASKS = {"patch": Mask((32, 1)), "combi": Mask((16, 1))}
+    FX_SLICES = {"patch": slice(2, 4), "combi": slice(4, 6)}
+
+    def name(self, record: bytes, kind: str) -> str:
+        return record[:2].decode("ascii", errors="replace")
+
+    def sound_mask(self, kind: str) -> Mask:
+        return self.SOUND_MASKS[kind]
+
+    def extra_mask(self, kind: str) -> Mask | None:
+        return self.EXTRA_MASKS[kind]
+
+    def fx_bytes(self, record: bytes, kind: str) -> bytes | None:
+        return record[self.FX_SLICES[kind]]
+
+
+class BareCodec(FakeCodec):
+    """The no-FX, no-remap case: no second key to fall back to."""
+
+    def extra_mask(self, kind: str) -> Mask | None:
+        return None
+
+    def fx_bytes(self, record: bytes, kind: str) -> bytes | None:
+        return None
+
+
+class AmbiguousCodec(FakeCodec):
+    """Two kinds of one width, so a bare record cannot name its kind."""
+
+    kinds = {"a": KindSpec("a", 5), "b": KindSpec("b", 5)}
+
+    def sound_mask(self, kind: str) -> Mask:
+        return self.SOUND_MASKS["patch"]
+
+    def extra_mask(self, kind: str) -> Mask | None:
+        return None
+
+    def fx_bytes(self, record: bytes, kind: str) -> bytes | None:
+        return record[2:4]
+
+
+@pytest.fixture
+def codec() -> FakeCodec:
+    """The manufacturer's half, injected into each test store."""
+    return FakeCodec()
+
+
+@pytest.fixture
+def library(codec: FakeCodec) -> Iterator[SyxLibrary]:
+    """An in-memory store that never touches the user's library file."""
+    with SyxLibrary(":memory:", codec=codec) as store:
+        yield store
+
+
+# --- find_matches ------------------------------------------------------------
+
+
+def test_sound_match_is_full_and_a_rename_is_a_warning(
+    library: SyxLibrary,
+) -> None:
+    stored_id = library.insert_record(PATCH, kind="patch")
+    matches = library.find_matches(b"ZZ\x01\x02\x07")
+    assert [
+        (match.row.id, match.tier, match.names_differ) for match in matches
+    ] == [(stored_id, "full", True)]
+    assert matches[0].row == library.get(stored_id)
+
+
+def test_sound_match_with_different_fx_is_fx_only(library: SyxLibrary) -> None:
+    stored_id = library.insert_record(PATCH, kind="patch")
+    matches = library.find_matches(b"AB\x09\x02\x07")
+    assert [
+        (match.row.id, match.tier, match.names_differ) for match in matches
+    ] == [(stored_id, "fx-only", False)]
+
+
+def test_same_derived_name_does_not_warn(library: SyxLibrary) -> None:
+    library.insert_record(PATCH, kind="patch")
+    assert [match.names_differ for match in library.find_matches(PATCH)] == [
+        False
+    ]
+
+
+def test_matches_come_back_in_id_order(library: SyxLibrary) -> None:
+    ids = [
+        library.insert_record(data, kind="patch")
+        for data in (b"AA\x01\x02\x07", b"BB\x09\x02\x07", b"CC\x01\x02\x07")
+    ]
+    matches = library.find_matches(b"AB\x01\x02\x07")
+    assert [match.row.id for match in matches] == ids
+    assert [match.tier for match in matches] == ["full", "fx-only", "full"]
+
+
+def test_only_active_rows_are_matches(library: SyxLibrary) -> None:
+    shown = library.insert_record(PATCH, kind="patch")
+    hidden = library.insert_record(PATCH, kind="patch")
+    library._db.execute(
+        "UPDATE records SET active = 0 WHERE id = ?", (hidden,)
+    )
+    assert [match.row.id for match in library.find_matches(PATCH)] == [shown]
+
+
+def test_extra_mask_only_difference_is_a_remap(
+    library: SyxLibrary, codec: FakeCodec
+) -> None:
+    stored_id = library.insert_record(PATCH, kind="patch")
+    incoming = b"AB\x01\x02\x06"  # byte 4, bit 0 only
+    assert sound_digest(incoming, "patch", codec) != sound_digest(
+        PATCH, "patch", codec
+    )
+    matches = library.find_matches(incoming)
+    assert [
+        (match.row.id, match.tier, match.names_differ) for match in matches
+    ] == [(stored_id, "remap", False)]
+
+
+def test_sound_hits_suppress_the_remap_fallback(library: SyxLibrary) -> None:
+    sound_id = library.insert_record(PATCH, kind="patch")
+    library.insert_record(b"QQ\x01\x02\x06", kind="patch")
+    matches = library.find_matches(PATCH)
+    assert [match.row.id for match in matches] == [sound_id]
+    assert matches[0].tier == "full"
+
+
+def test_a_codec_without_an_extra_mask_has_no_fallback() -> None:
+    with SyxLibrary(":memory:", codec=BareCodec()) as store:
+        store.insert_record(PATCH, kind="patch")
+        assert store.find_matches(b"AB\x01\x02\x06") == []
+        assert [match.tier for match in store.find_matches(PATCH)] == ["full"]
+
+
+def test_kind_is_resolved_from_the_record_width(library: SyxLibrary) -> None:
+    combi_id = library.insert_record(COMBI, kind="combi")
+    matches = library.find_matches(b"ZZ\x00\x00\x01\x02\x07")
+    assert [match.row.id for match in matches] == [combi_id]
+    assert matches[0].names_differ is True
+    assert [
+        match.row.id for match in library.find_matches(COMBI, kind="combi")
+    ] == [combi_id]
+
+
+def test_unknown_or_ambiguous_width_is_refused(
+    library: SyxLibrary,
+) -> None:
+    with pytest.raises(ValueError, match="kind"):
+        library.find_matches(b"ABCD")
+    with (
+        SyxLibrary(":memory:", codec=AmbiguousCodec()) as store,
+        pytest.raises(ValueError, match="kind"),
+    ):
+        store.find_matches(PATCH)
+
+
+def test_explicit_kind_is_validated(library: SyxLibrary) -> None:
+    with pytest.raises(ValueError, match="bogus"):
+        library.find_matches(PATCH, kind="bogus")
+    with pytest.raises(ValueError, match="bytes"):
+        library.find_matches(b"ABCDEF", kind="patch")
+
+
+def test_matching_without_a_codec_is_refused() -> None:
+    with (
+        SyxLibrary(":memory:") as store,
+        pytest.raises(ValueError, match="codec"),
+    ):
+        store.find_matches(PATCH)
+
+
+# --- duplicate_groups --------------------------------------------------------
+
+
+def test_groups_are_ordered_by_earliest_id_and_singletons_go(
+    library: SyxLibrary, codec: FakeCodec
+) -> None:
+    patch_id = library.insert_record(b"AA\x01\x02\x07", kind="patch")
+    combi_id = library.insert_record(COMBI, kind="combi")
+    library.insert_record(b"EF\x00\x00\x01\x02\x07", kind="combi")
+    other_patch = library.insert_record(b"BB\x01\x02\x07", kind="patch")
+    library.insert_record(b"EE\x01\x02\x08", kind="patch")  # single digest
+
+    groups = library.duplicate_groups()
+    assert [(group.kind, group.digest) for group in groups] == [
+        ("patch", sound_digest(b"AA\x01\x02\x07", "patch", codec)),
+        ("combi", sound_digest(COMBI, "combi", codec)),
+    ]
+    assert [
+        tuple(row.id for row in (group.best, *group.others))
+        for group in groups
+    ] == [
+        (patch_id, other_patch),
+        (combi_id, 3),
+    ]
+    assert [
+        group.best.id for group in library.duplicate_groups(kind="patch")
+    ] == [patch_id]
+
+
+def test_survivor_uses_rating_then_favourite_then_age_then_id(
+    library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    times = iter([100.0, 200.0, 300.0, 150.0, 150.0])
+    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    ids = [
+        library.insert_record(PATCH, kind="patch", rating=1, favourite=True),
+        library.insert_record(PATCH, kind="patch", rating=3),
+        library.insert_record(PATCH, kind="patch", rating=3, favourite=True),
+        library.insert_record(PATCH, kind="patch", rating=3, favourite=True),
+        library.insert_record(PATCH, kind="patch", rating=3, favourite=True),
+    ]
+
+    group = library.duplicate_groups()[0]
+    assert group.best.id == ids[3]
+    assert tuple(row.id for row in group.others) == (
+        ids[0],
+        ids[1],
+        ids[2],
+        ids[4],
+    )
+
+
+def test_with_tiers_puts_the_survivor_first_and_tiers_the_rest(
+    library: SyxLibrary, codec: FakeCodec
+) -> None:
+    first = library.insert_record(b"AA\x09\x02\x07", kind="patch", rating=1)
+    survivor = library.insert_record(b"BB\x01\x02\x07", kind="patch", rating=3)
+    third = library.insert_record(b"CC\x09\x02\x07", kind="patch", rating=1)
+
+    group = library.duplicate_groups()[0]
+    assert group.best.id == survivor
+    assert group.with_tiers(codec) == (
+        (library.get(survivor), "full"),
+        (library.get(first), "fx-only"),
+        (library.get(third), "fx-only"),
+    )
+
+
+def test_inactive_rows_are_left_out_unless_asked_for(
+    library: SyxLibrary,
+) -> None:
+    shown = library.insert_record(PATCH, kind="patch")
+    hidden = library.insert_record(PATCH, kind="patch")
+    library._db.execute(
+        "UPDATE records SET active = 0 WHERE id = ?", (hidden,)
+    )
+
+    assert library.duplicate_groups() == []
+    groups = library.duplicate_groups(inactive=True)
+    assert len(groups) == 1
+    assert {row.id for row in (groups[0].best, *groups[0].others)} == {
+        shown,
+        hidden,
+    }
+
+
+# --- discard -----------------------------------------------------------------
+
+
+def test_discard_deletes_one_row_and_a_missing_id_is_a_keyerror(
+    library: SyxLibrary,
+) -> None:
+    record_id = library.insert_record(PATCH, kind="patch")
+    library.discard(record_id)
+    assert library.count() == 0
+    with pytest.raises(KeyError, match=str(record_id)):
+        library.get(record_id)
+    with pytest.raises(KeyError, match="99"):
+        library.discard(99)
+
+
+def test_merge_fills_only_empty_fields_and_keeps_the_record(
+    library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    times = iter([200.0, 100.0])
+    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    survivor_id = library.insert_record(
+        PATCH, kind="patch", rating=2, tags="", note=""
+    )
+    doomed_id = library.insert_record(
+        PATCH,
+        kind="patch",
+        rating=4,
+        favourite=True,
+        tags="doomed-tags",
+        note="doomed-note",
+    )
+    survivor = library.get(survivor_id)
+
+    library.discard(doomed_id, merge_into=survivor_id)
+
+    assert library.get(survivor_id) == replace(
+        survivor,
+        rating=4,
+        favourite=True,
+        tags="doomed-tags",
+        note="doomed-note",
+        imported_at=100.0,
+    )
+    assert library.get(survivor_id).record == PATCH
+    with pytest.raises(KeyError, match=str(doomed_id)):
+        library.get(doomed_id)
+
+
+def test_merge_keeps_populated_fields_and_later_time(
+    library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    times = iter([50.0, 500.0])
+    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    survivor_id = library.insert_record(
+        PATCH,
+        kind="patch",
+        rating=5,
+        favourite=True,
+        tags="keep-tags",
+        note="keep-note",
+    )
+    doomed_id = library.insert_record(
+        PATCH,
+        kind="patch",
+        rating=1,
+        tags="other-tags",
+        note="other-note",
+    )
+    survivor = library.get(survivor_id)
+
+    library.discard(doomed_id, merge_into=survivor_id)
+
+    assert library.get(survivor_id) == survivor
+
+
+def test_self_merge_and_missing_survivor_are_refused(
+    library: SyxLibrary,
+) -> None:
+    doomed_id = library.insert_record(PATCH, kind="patch")
+    with pytest.raises(ValueError, match="itself"):
+        library.discard(doomed_id, merge_into=doomed_id)
+    with pytest.raises(ValueError, match="99"):
+        library.discard(doomed_id, merge_into=99)
+    # The failed merges are transactions: the doomed row is still here.
+    assert library.get(doomed_id).id == doomed_id
+    with pytest.raises(KeyError, match="99"):
+        library.discard(99, merge_into=doomed_id)

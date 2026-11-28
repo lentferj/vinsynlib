@@ -69,10 +69,12 @@ from . import favorites
 __all__ = [
     "MAX_RATING",
     "SCHEMA_VERSION",
+    "DuplicateGroup",
     "KindSpec",
     "Mask",
     "RecordCodec",
     "SyxLibrary",
+    "SyxMatch",
     "SyxRecord",
     "full_digest",
     "masked_sound",
@@ -129,6 +131,9 @@ CREATE INDEX IF NOT EXISTS records_name_key    ON records (kind, name_key);
 CREATE INDEX IF NOT EXISTS records_rating      ON records (rating DESC);
 CREATE INDEX IF NOT EXISTS records_active      ON records (active);
 """
+
+#: A digest held by one row is a lookup key, not a duplicate group.
+_MIN_GROUP = 2
 
 #: Listing orders. Every order has a unique secondary key so two scans of
 #: the same library agree, and none of these fragments ever comes from input.
@@ -382,6 +387,64 @@ def _to_record(row: sqlite3.Row) -> SyxRecord:
     )
 
 
+@dataclass(frozen=True)
+class SyxMatch:
+    """One stored row that duplicates an incoming record, and how closely.
+
+    ``tier`` is ``"full"`` when the sound and the FX payload agree,
+    ``"fx-only"`` when the sound agrees but the FX does not, and ``"remap"``
+    when the only difference is in bits the codec says the unit rewrites
+    itself. ``names_differ`` reports a label mismatch without treating a
+    rename as a reason to call two sounds different.
+    """
+
+    row: SyxRecord
+    tier: str
+    names_differ: bool
+
+
+@dataclass(frozen=True)
+class DuplicateGroup:
+    """Rows sharing one kind and sound digest, plus their survivor.
+
+    ``others`` is in id order. :meth:`with_tiers` is where the stored rows
+    are compared: grouping says which rows belong together, tiering says
+    how unlike the survivor each one is.
+    """
+
+    digest: str
+    kind: str
+    best: SyxRecord
+    others: tuple[SyxRecord, ...]
+
+    def with_tiers(
+        self, codec: RecordCodec
+    ) -> tuple[tuple[SyxRecord, str], ...]:
+        """Every member paired with its tier against ``best``, best first.
+
+        The survivor is a full duplicate of itself by definition; each
+        other row is tiered against it exactly as a lookup tiers an
+        incoming record. The pairs keep ``others``' id order so two scans
+        of the same library report the same shape.
+        """
+        pairs: list[tuple[SyxRecord, str]] = [(self.best, "full")]
+        pairs.extend(
+            (row, tier(self.best.record, row.record, codec))
+            for row in self.others
+        )
+        return tuple(pairs)
+
+
+def _survivor_key(row: SyxRecord) -> tuple[int, bool, float, int]:
+    """Sort key naming a group's survivor: rating, favourite, age, id.
+
+    Negating the rating makes a plain ``min`` pick the highest, and
+    inverting the favourite flag makes it prefer the marked row. The last
+    two fields are the deterministic tiebreaks.
+    """
+    return (-row.rating, not row.favourite, row.imported_at, row.id)
+
+
 # --- connection --------------------------------------------------------------
 
 
@@ -552,14 +615,18 @@ class SyxLibrary:
 
     # --- writing -------------------------------------------------------------
 
-    def _codec_for_insert(self) -> RecordCodec:
-        """The codec an insert needs, refused clearly when absent."""
+    def _require_codec(self, action: str = "using records") -> RecordCodec:
+        """The codec a record-level operation needs, refused when absent."""
         if self.codec is None:
             raise ValueError(
                 "this library has no codec; pass codec= to SyxLibrary "
-                "before inserting records"
+                f"before {action}"
             )
         return self.codec
+
+    def _codec_for_insert(self) -> RecordCodec:
+        """The codec an insert needs, refused clearly when absent."""
+        return self._require_codec("inserting records")
 
     def insert_record(  # noqa: PLR0913 -- the provenance is the signature
         self,
@@ -645,6 +712,55 @@ class SyxLibrary:
             raise RuntimeError("sysex library lost the row it just wrote")
         return int(row[0])
 
+    def discard(
+        self, record_id: int, *, merge_into: int | None = None
+    ) -> None:
+        """Hard-delete one row, folding its annotations into a survivor.
+
+        Without a survivor this is a plain delete, and a missing id is a
+        :class:`KeyError`. With one, the survivor keeps the higher rating,
+        becomes a favourite if either row was, and takes the discarded tags,
+        note and earlier ``imported_at`` only where it has none of its own --
+        tags are never concatenated, the survivor's list wins when it has
+        one. Its record and therefore its digests are untouched: a merge is
+        an annotation operation, not a rewrite of the sound.
+
+        Both ids must exist and differ, or nothing is deleted: a self-merge
+        and a missing survivor are :class:`ValueError` (the latter named for
+        the id), so the caller can name the row that was wrong to the user.
+        """
+        if merge_into is not None and merge_into == record_id:
+            raise ValueError(
+                f"cannot merge record {record_id} into itself; "
+                "that would discard the row it merges into"
+            )
+        with self._db.transaction():
+            doomed = self.get(record_id)  # KeyError when it is missing
+            if merge_into is not None:
+                survivor = self._row_or_refuse(merge_into)
+                self._db.execute(
+                    "UPDATE records SET rating = ?, favourite = ?, tags = ?, "
+                    "note = ?, imported_at = ? WHERE id = ?",
+                    (
+                        max(survivor.rating, doomed.rating),
+                        1 if survivor.favourite or doomed.favourite else 0,
+                        survivor.tags or doomed.tags,
+                        survivor.note or doomed.note,
+                        min(survivor.imported_at, doomed.imported_at),
+                        survivor.id,
+                    ),
+                )
+            self._db.execute("DELETE FROM records WHERE id = ?", (record_id,))
+
+    def _row_or_refuse(self, record_id: int) -> SyxRecord:
+        """One row for a merge, refused by id when it is not there."""
+        try:
+            return self.get(record_id)
+        except KeyError as exc:
+            raise ValueError(
+                f"no library record with id {record_id} to merge into"
+            ) from exc
+
     # --- reading -------------------------------------------------------------
 
     def get(self, record_id: int) -> SyxRecord:
@@ -657,6 +773,72 @@ class SyxLibrary:
         if row is None:
             raise KeyError(f"no library record with id {record_id}")
         return _to_record(row)
+
+    def find_matches(
+        self, record: bytes | Sequence[int], kind: str | None = None
+    ) -> list[SyxMatch]:
+        """Active rows that duplicate ``record``, by id.
+
+        With no ``kind`` the codec resolves it from the record's exact
+        width; an ambiguous or unknown width is refused rather than
+        guessed at. The first lookup is by ``(kind, sound_digest)``. Only
+        when that finds nothing, and the codec declares an extra mask,
+        does the looser ``(kind, extra_digest)`` lookup run, and those hits
+        are flagged ``"remap"`` rather than tiered: the unit rewrote the
+        bits that differ, so calling them a full duplicate would be a lie.
+        A codec with no extra mask stores no extra key and gets no fallback.
+
+        The incoming name is derived the way :meth:`insert_record` derives
+        one, so a stored label that differs from what the record spells is
+        reported in ``names_differ`` but does not change the tier.
+        """
+        codec = self._require_codec("matching records")
+        data = bytes(record)
+        if kind is None:
+            kind = _kind_of(data, codec)
+        else:
+            spec = codec.kinds.get(kind)
+            if spec is None:
+                raise ValueError(
+                    f"unknown record kind {kind!r}; "
+                    f"known kinds: {', '.join(sorted(codec.kinds))}"
+                )
+            if len(data) != spec.record_bytes:
+                raise ValueError(
+                    f"a {kind} record is {spec.record_bytes} bytes, "
+                    f"not {len(data)}"
+                )
+        name = codec.name(data, kind).rstrip()
+        rows = self._db.execute(
+            # The column list is a module constant; values are placeholders.
+            f"SELECT {_COLUMNS} FROM records "  # noqa: S608
+            "WHERE kind = ? AND sound_digest = ? AND active = 1 ORDER BY id",
+            (kind, sound_digest(data, kind, codec)),
+        ).fetchall()
+        remap_only = False
+        if not rows and codec.extra_mask(kind) is not None:
+            rows = self._db.execute(
+                f"SELECT {_COLUMNS} FROM records "  # noqa: S608
+                "WHERE kind = ? AND extra_digest = ? AND active = 1 "
+                "ORDER BY id",
+                (kind, _extra_digest(data, kind, codec)),
+            ).fetchall()
+            remap_only = bool(rows)
+        matches: list[SyxMatch] = []
+        for row in rows:
+            stored = _to_record(row)
+            matches.append(
+                SyxMatch(
+                    row=stored,
+                    tier=(
+                        "remap"
+                        if remap_only
+                        else tier(data, stored.record, codec)
+                    ),
+                    names_differ=name != stored.name,
+                )
+            )
+        return matches
 
     def list_records(  # noqa: PLR0913 -- one keyword per filter is the API
         self,
@@ -739,3 +921,59 @@ class SyxLibrary:
             tuple(parameters),
         ).fetchone()
         return 0 if row is None else int(row[0])
+
+    def duplicate_groups(
+        self, *, kind: str | None = None, inactive: bool = False
+    ) -> list[DuplicateGroup]:
+        """Rows sharing a kind and sound digest, one group each.
+
+        A digest held by one row is not a duplicate and is left out.
+        ``best`` is the highest rating, then a favourite, then the earliest
+        ``imported_at``, then the lowest id; ``others`` keeps id order.
+        Groups come back ordered by their earliest row id, so two scans of
+        the same library report the same list.
+
+        Soft-hidden rows are ignored unless ``inactive`` asks for them, the
+        way :meth:`list_records` treats them. Tiers are not computed here:
+        :meth:`DuplicateGroup.with_tiers` does that against the survivor.
+        """
+        where: list[str] = []
+        parameters: list[object] = []
+        if kind is not None:
+            where.append("kind = ?")
+            parameters.append(kind)
+        if not inactive:
+            where.append("active = 1")
+        clause = " AND ".join(where) or "1 = 1"
+        rows = [
+            _to_record(row)
+            for row in self._db.execute(
+                # Fixed column list and clause; values are placeholders.
+                f"SELECT {_COLUMNS} FROM records "  # noqa: S608
+                f"WHERE {clause} ORDER BY id",
+                tuple(parameters),
+            )
+        ]
+        members: dict[tuple[str, str], list[SyxRecord]] = {}
+        for row in rows:
+            members.setdefault((row.kind, row.sound_digest), []).append(row)
+        groups: list[DuplicateGroup] = []
+        for (group_kind, digest), group in members.items():
+            if len(group) < _MIN_GROUP:
+                continue
+            best = min(group, key=_survivor_key)
+            others = tuple(row for row in group if row.id != best.id)
+            groups.append(
+                DuplicateGroup(
+                    digest=digest,
+                    kind=group_kind,
+                    best=best,
+                    others=others,
+                )
+            )
+        groups.sort(
+            key=lambda group: min(
+                row.id for row in (group.best, *group.others)
+            )
+        )
+        return groups
