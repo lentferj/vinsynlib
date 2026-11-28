@@ -16,6 +16,27 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
+## [0.4.5] — 2026-11-28
+
+A correctness follow-up to the 0.4.4 legend cap, for two corners the
+first cut got wrong, and a correction to what 0.4.4 claimed.
+
+- **The cap cuts between hints, not characters (`ui/hints.py`).** 0.4.4
+  sliced the wrapped line at a character offset and backed off to the
+  last separator in the slice. A separator that occurs *inside* a hint —
+  a custom separator that is a substring of the text, or a block that
+  contains one — could be mistaken for a boundary and the hint cut
+  mid-label, and a single hint wider than the line was shown half-done.
+  The 0.4.4 claim that "no partial hint is ever shown" was wrong for
+  both. The cut now re-packs the remaining blocks with room reserved
+  for the pointer, so a hint is shown whole or not at all; one too wide
+  for the pointer line is dropped whole behind it.
+- **`MORE` is documented as needing to fit the width.** A pointer wider
+  than the line is cut rather than wrapped, and no hint is cut to make
+  room for it.
+- The unused module-level `MAX_LINES` and `MORE` aliases are gone;
+  `KeyHints` was always the source of truth.
+
 ## [0.4.4] — 2026-11-12
 
 A fix release for the shared legend. Uncapped, it wrapped to half the
