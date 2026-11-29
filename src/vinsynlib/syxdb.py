@@ -711,6 +711,7 @@ def add_cli(
     *,
     selection: bool = True,
     dry_run: bool = True,
+    policy: bool = True,
 ) -> None:
     """Put the family's ``db-*`` options on ``parser``, in family order.
 
@@ -718,16 +719,26 @@ def add_cli(
     file to open, whether to write at all, how to treat a duplicate, and --
     for the commands that *show* rows -- which rows to show. Adding them in
     one place is what keeps a listing and a send asking the same question
-    the same way; a caller that leaves an option out gets no flag that is
-    accepted and then quietly ignored.
+    the same way. ``--db`` is the one flag every command takes; the other
+    three blocks are each emitted behind their own knob, and a knob turned
+    off removes its block from the parser entirely -- a caller that leaves
+    an option out gets no flag that is accepted and then quietly ignored.
+    The rule is the same for all three knobs: no accepted-and-ignored
+    flag, whatever the command could never act on.
 
-    ``selection=False`` is for commands that only change rows by id: they
-    get no filters that would have nothing to filter.
+    ``policy=False`` is for commands that never insert, so no duplicate
+    policy could ever be consulted: a listing has no hit to ask about.
+    The default keeps the trio on every command that stores records.
 
     ``dry_run=False`` is for commands that have no dry run to offer: a
     capture reads the device either way, so an accepted-and-ignored
-    ``--dry-run`` would lie about what it did. The default keeps the flag
-    on every command that inserts on request.
+    ``--dry-run`` would lie about what it did -- and for a command that
+    owns a *different* ``--dry-run`` of its own, where the shared flag
+    would not merely be ignored but collide at parser build. The default
+    keeps the flag on every command that inserts on request.
+
+    ``selection=False`` is for commands that only change rows by id: they
+    get no filters that would have nothing to filter.
     """
     parser.add_argument(
         "--db",
@@ -744,31 +755,32 @@ def add_cli(
             help="list what would be inserted, and insert nothing; creates no "
             "library file",
         )
-    policy = parser.add_mutually_exclusive_group()
-    policy.add_argument(
-        "--no-dupe-check",
-        dest="dupe_policy",
-        action="store_const",
-        const=DuplicatePolicy.BYPASS.value,
-        help="insert every source record, never checking for duplicates",
-    )
-    policy.add_argument(
-        "--discard-full",
-        dest="dupe_policy",
-        action="store_const",
-        const=DuplicatePolicy.DISCARD_FULL.value,
-        # argparse interpolates help strings, so the percent is doubled
-        # here and prints once.
-        help="silently skip records that are 100%% duplicates",
-    )
-    policy.add_argument(
-        "--discard-sound",
-        dest="dupe_policy",
-        action="store_const",
-        const=DuplicatePolicy.DISCARD_SOUND.value,
-        help="silently skip records that duplicate the sound, FX included or "
-        "not",
-    )
+    if policy:
+        policy_group = parser.add_mutually_exclusive_group()
+        policy_group.add_argument(
+            "--no-dupe-check",
+            dest="dupe_policy",
+            action="store_const",
+            const=DuplicatePolicy.BYPASS.value,
+            help="insert every source record, never checking for duplicates",
+        )
+        policy_group.add_argument(
+            "--discard-full",
+            dest="dupe_policy",
+            action="store_const",
+            const=DuplicatePolicy.DISCARD_FULL.value,
+            # argparse interpolates help strings, so the percent is doubled
+            # here and prints once.
+            help="silently skip records that are 100%% duplicates",
+        )
+        policy_group.add_argument(
+            "--discard-sound",
+            dest="dupe_policy",
+            action="store_const",
+            const=DuplicatePolicy.DISCARD_SOUND.value,
+            help="silently skip records that duplicate the sound, FX included "
+            "or not",
+        )
     if not selection:
         return
     parser.add_argument(

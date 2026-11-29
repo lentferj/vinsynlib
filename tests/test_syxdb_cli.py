@@ -53,6 +53,11 @@ def _action(parser: argparse.ArgumentParser, flag: str) -> argparse.Action:
     )
 
 
+def _has(parser: argparse.ArgumentParser, flag: str) -> bool:
+    """Whether one option string is on the parser at all."""
+    return any(flag in action.option_strings for action in parser._actions)
+
+
 def _help(action: argparse.Action) -> str:
     """The help as argparse prints it, with a doubled percent undone."""
     return (action.help or "").replace("%%", "%")
@@ -246,6 +251,100 @@ def test_selection_false_leaves_the_filters_off() -> None:
     ):
         assert flag not in help_text
     assert selection_of(parser.parse_args([])) == SelectionFilter()
+
+
+# --- the four knobs ----------------------------------------------------------
+
+
+#: Every flag ``add_cli`` can emit, mapped to the destination a parsed
+#: namespace carries it in. The order of the keys is the family's
+#: canonical flag order: ``--db``, ``--dry-run``, the policy trio, the
+#: selection block.
+_FLAGS = {
+    "--db": "db",
+    "--dry-run": "dry_run",
+    "--no-dupe-check": "dupe_policy",
+    "--discard-full": "dupe_policy",
+    "--discard-sound": "dupe_policy",
+    "--search": "search",
+    "--favs": "favs",
+    "--non-favs": "non_favs",
+    "--rating-at-least": "rating_at_least",
+    "--rating-exactly": "rating_exactly",
+}
+
+_DB = ["--db"]
+_DRY_RUN = ["--dry-run"]
+_POLICY = ["--no-dupe-check", "--discard-full", "--discard-sound"]
+_SELECTION = [
+    "--search",
+    "--favs",
+    "--non-favs",
+    "--rating-at-least",
+    "--rating-exactly",
+]
+
+
+@pytest.mark.parametrize(
+    ("knobs", "expected"),
+    [
+        ({}, _DB + _DRY_RUN + _POLICY + _SELECTION),
+        ({"selection": False}, _DB + _DRY_RUN + _POLICY),
+        ({"dry_run": False}, _DB + _POLICY + _SELECTION),
+        ({"policy": False}, _DB + _DRY_RUN + _SELECTION),
+        ({"policy": False, "selection": True}, _DB + _DRY_RUN + _SELECTION),
+        ({"policy": False, "dry_run": False}, _DB + _SELECTION),
+    ],
+)
+def test_the_knobs_pick_exactly_the_flags_emitted(
+    knobs: dict[str, bool], expected: list[str]
+) -> None:
+    """Each knob decides its own block; ``--db`` is the one unconditional.
+
+    A turned-off knob takes its block off the parser entirely -- no flag,
+    no help line, and no attribute left on a parsed namespace, because a
+    namespace that carried the attribute would tempt a caller into
+    reading a question the command never asked.
+    """
+    parser = argparse.ArgumentParser(prog="tool")
+    add_cli(parser, **knobs)
+    assert [flag for flag in _FLAGS if _has(parser, flag)] == expected
+    args = parser.parse_args([])
+    for flag, dest in _FLAGS.items():
+        if flag in expected:
+            assert hasattr(args, dest)
+        else:
+            assert not hasattr(args, dest)
+
+
+def test_policy_false_makes_room_for_a_consumer_dry_run() -> None:
+    """db-send's case: the command owns a --dry-run of its own.
+
+    The send's ``--dry-run`` means "print the plan, store nothing", not
+    the import's "insert nothing" -- different questions, so the shared
+    flag cannot be hung beside it. Before the policy knob that left a
+    send choosing between a collision at parser build and forgoing the
+    shared group it does want; with both knobs off, the parser builds
+    with the consumer's flag beside the selection block, and the wording
+    that survives is the consumer's own.
+    """
+    parser = argparse.ArgumentParser(prog="db-send")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="print the plan, store nothing",
+    )
+    add_cli(parser, policy=False, dry_run=False)
+    args = parser.parse_args(["--dry-run", "--favs"])
+    assert args.dry_run is True
+    assert args.favs is True
+    assert not hasattr(args, "dupe_policy")
+    # A namespace from a parser without the trio still asks per hit.
+    assert policy_of(args) is DuplicatePolicy.PER_HIT
+    help_text = parser.format_help()
+    assert "print the plan, store nothing" in help_text
+    assert "insert nothing" not in help_text
 
 
 # --- policy_of ---------------------------------------------------------------

@@ -49,7 +49,12 @@ device flows stay project-side, where the manufacturer put them.
   construction by `selection_of` with the store's one-line ValueError --
   not quietly treated as a substring or a late failure. `add_cli` gains a
   `dry_run=False` keyword for commands that have no dry run to offer, so
-  an accepted-and-ignored flag never ships. (From the nanosyned adoption.)
+  an accepted-and-ignored flag never ships; a `policy=False` knob now
+  completes the set, so the duplicate trio is also the caller's to
+  decline -- a read-only listing takes `--db` and the selection flags
+  with no policy it would never consult, and a send that owns a
+  `--dry-run` of its own takes the group without a collision at parser
+  build. (From the nanosyned adoption.)
 
 - **Record-aware mask hooks (`syxdb.py`).** A codec's masks can be facts
   about a record, not merely a kind -- nanosyned's output-routing and
