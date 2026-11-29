@@ -52,6 +52,19 @@ device flows stay project-side, where the manufacturer put them.
   guessing what its records have not told it. (From the nanosyned
   adoption.)
 
+- **The first real migration: nanosyned's v3 store (`syxdb.py`).** A file
+  at nanosyned's own schema numbering is no longer refused on sight: one
+  whose `records` table carries `remap_digest`, the column only that
+  store ever wrote, is renamed into the shared schema in a single
+  transaction — `remap_digest` becomes `extra_digest`, the extra index is
+  rebuilt under its shared name, the shared `user_version` is stamped —
+  and a step that fails rolls all of it back, leaving the file byte for
+  byte as it was read. The same fence now also reopens a file this build
+  wrote, which it used to refuse against itself. Nanosyned's intermediate
+  numbering (1 and 2) stays refused: those files' digest columns were
+  computed before routing left the sound mask, and only the instrument
+  codec can recompute them. (From the nanosyned adoption.)
+
 - **The browser screen, with the device left outside (`ui/library.py`).**
   `LibraryScreen` is the flow all three wrote: the shared columns, the
   `f * t n / V v s I c D i l w E esc` keys, import and dedupe chains, send,

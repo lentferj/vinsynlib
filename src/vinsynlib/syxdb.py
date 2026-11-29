@@ -113,8 +113,18 @@ __all__ = [
 ]
 
 #: Bumped when the schema changes. A newer file is refused rather than
-#: guessed at, and an older one waits for the adopters' backfill migration.
+#: guessed at; an older one is migrated only when its shape says exactly
+#: whose file it was.
 SCHEMA_VERSION = 1
+
+#: What nanosyned's local store called its current schema before the
+#: cutover. Its numbering counted its own releases -- 1 without the extra
+#: digest, 2 adding it as ``remap_digest``, 3 recomputing every digest
+#: under the routing-aware mask -- and never met this build's numbering,
+#: so a file is recognised as nanosyned's by its shape, not its number
+#: alone: a ``user_version`` of 3 plus the ``remap_digest`` column, which
+#: only that store ever wrote.
+_NANOSYNED_SCHEMA_VERSION = 3
 
 #: The family's star scale, shared by annotations and filters.
 MAX_RATING = 5
@@ -134,7 +144,7 @@ _COLUMNS = (
 #: nanosyned's ``remap_digest`` generalized -- the looser key over the bits a
 #: unit rewrites itself, empty when a codec declares no extra mask. There is
 #: deliberately no ``tier`` column: a tier relates two rows, see :func:`tier`.
-_SCHEMA = """
+_CREATE_RECORDS = """
 CREATE TABLE IF NOT EXISTS records (
     id           INTEGER PRIMARY KEY,
     kind         TEXT    NOT NULL,
@@ -154,13 +164,35 @@ CREATE TABLE IF NOT EXISTS records (
     tags         TEXT    NOT NULL DEFAULT '',
     note         TEXT    NOT NULL DEFAULT '',
     active       INTEGER NOT NULL DEFAULT 1
-);
-CREATE INDEX IF NOT EXISTS records_kind_sound ON records (kind, sound_digest);
-CREATE INDEX IF NOT EXISTS records_kind_extra  ON records (kind, extra_digest);
-CREATE INDEX IF NOT EXISTS records_name_key    ON records (kind, name_key);
-CREATE INDEX IF NOT EXISTS records_rating      ON records (rating DESC);
-CREATE INDEX IF NOT EXISTS records_active      ON records (active);
+)
 """
+
+#: The extra-digest index, spelled once: the fresh-file script below and
+#: the v3 migration, which rebuilds it under its shared name after
+#: renaming nanosyned's column, must never drift apart.
+_CREATE_KIND_EXTRA = (
+    "CREATE INDEX IF NOT EXISTS records_kind_extra "
+    "ON records (kind, extra_digest)"
+)
+
+#: The table and its indexes, in one script for a fresh file.
+_SCHEMA = (
+    _CREATE_RECORDS
+    + ";\n"
+    + ";\n".join(
+        (
+            "CREATE INDEX IF NOT EXISTS records_kind_sound "
+            "ON records (kind, sound_digest)",
+            _CREATE_KIND_EXTRA,
+            "CREATE INDEX IF NOT EXISTS records_name_key "
+            "ON records (kind, name_key)",
+            "CREATE INDEX IF NOT EXISTS records_rating "
+            "ON records (rating DESC)",
+            "CREATE INDEX IF NOT EXISTS records_active ON records (active)",
+        )
+    )
+    + ";"
+)
 
 #: A digest held by one row is a lookup key, not a duplicate group.
 _MIN_GROUP = 2
@@ -922,6 +954,19 @@ def default_path(app_name: str) -> str:
     return os.path.join(favorites.data_dir(app_name), DB_NAME)
 
 
+def _records_columns(db: _LockedConnection) -> set[str]:
+    """The ``records`` table's column names, read from the stored schema.
+
+    The fence asks this rather than assuming: a ``user_version`` number
+    alone cannot tell one store's file from another's, but the columns
+    the table actually carries can. ``PRAGMA table_info`` takes no bound
+    parameter, and the table is this module's own constant, so the
+    statement is a literal.
+    """
+    rows = db.execute("PRAGMA table_info(records)")
+    return {str(row["name"]) for row in rows}
+
+
 class SyxLibrary:
     """A SQLite library of stored records, in its own file.
 
@@ -966,15 +1011,49 @@ class SyxLibrary:
             raise
 
     def _migrate(self) -> None:
-        """Create a fresh schema, or refuse one we do not understand.
+        """Create a fresh schema, migrate one we recognise, or refuse.
 
-        ``user_version`` lives in the database header, so it is there to be
-        read even when the table itself is missing. It is read *before* any
-        DDL: the point of the fence is that a newer file is never written to.
+        ``user_version`` lives in the database header, so it is there to
+        be read even when the table itself is missing. It is read *before*
+        any DDL: the point of the fence is that a file this build cannot
+        read is never written to.
+
+        Two numberings meet here, and they are not one sequence. This
+        build's own schema is 1, the shared store's first release;
+        nanosyned's store numbered its own releases, ending at 3. The
+        numbers collide, so a file is told from another by its columns,
+        read before anything is written: a shared file carries
+        ``extra_digest``, and nanosyned's current shape carries
+        ``remap_digest``, the column only that store ever wrote. A
+        ``user_version`` of 3 can only be nanosyned's -- this build has
+        never written one -- but the column is what confirms it.
+
+        A file at nanosyned's 3 is migrated in one transaction
+        (:meth:`_migrate_nanosyned_v3`). Everything else this build did
+        not write is refused, including nanosyned's intermediate numbering
+        (1 and 2): those files' digest columns were computed before
+        routing left the sound mask, and recomputing them needs the
+        instrument's codec, which a migration has none of. Renaming the
+        shape would carry the old digests under the new name, so the
+        refusal stands.
         """
         row = self._db.execute("PRAGMA user_version").fetchone()
         current = int(row[0]) if row is not None else 0
+        columns = _records_columns(self._db)
+        if current == _NANOSYNED_SCHEMA_VERSION and "remap_digest" in columns:
+            self._migrate_nanosyned_v3()
+            return
+        if current == SCHEMA_VERSION and "extra_digest" in columns:
+            # This build's own file: repair anything missing and go.
+            self._db.script(_SCHEMA)
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._db.commit()
+            return
         if current > SCHEMA_VERSION:
+            # Unrecognized v3 lands here too: numerically ahead of this
+            # build's 1, and without the marker column that would make it
+            # nanosyned's. Refusing it is what leaves the migration above
+            # the only path a v3 file can take.
             raise RuntimeError(
                 f"{self.path} was written by a newer sysex library "
                 f"(schema {current}, this build understands "
@@ -983,13 +1062,59 @@ class SyxLibrary:
             )
         if current:
             raise NotImplementedError(
-                f"{self.path} has schema {current}, older than this build's "
-                f"{SCHEMA_VERSION}. Backfill migrations arrive with the "
+                f"{self.path} has schema {current}, which this build does "
+                f"not recognise as an older shape of its own (it writes "
+                f"{SCHEMA_VERSION}). Backfill migrations arrive with the "
                 "adopters; refusing to guess what the old file wrote."
             )
         self._db.script(_SCHEMA)
         self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._db.commit()
+
+    def _migrate_nanosyned_v3(self) -> None:
+        """Rename nanosyned's store into the shared schema, in one piece.
+
+        nanosyned's v3 releases wrote the extra digest under the name
+        ``remap_digest`` and stamped their file 3. The digests are strings
+        the store only ever compares, and the codec that produces them is
+        project-side, so the migration rewrites the *shape* and never
+        recomputes a value: the column is renamed to ``extra_digest``,
+        nanosyned's ``records_kind_remap`` index is dropped, the shared
+        ``records_kind_extra`` is built in its place, and the shared
+        ``user_version`` is stamped. ``RENAME COLUMN`` re-points the old
+        index's definition at the new column name, but an index keeps its
+        own name through a rename -- so it is dropped and rebuilt under
+        the shared one. The other four indexes already carry the shared
+        names and definitions; nothing needs to move for them.
+
+        All of it is one transaction: the sqlite3 module opens an implicit
+        transaction for DML only, and this is DDL plus a PRAGMA, so the
+        transaction that makes the migration atomic is opened by hand. A
+        step that fails rolls the whole rename back and the file is left
+        byte for byte as it was read.
+
+        ``RENAME COLUMN`` needs SQLite 3.25 or newer (3.35 is where
+        ``DROP COLUMN`` lands, which this migration does not need). The
+        runtimes that run this code ship 3.40. A runtime older than 3.25
+        would need the honest column-rebuild fallback -- create the shared
+        ``records`` table under a new name, ``INSERT ... SELECT`` the rows
+        over with the rename, drop the old table, rename -- which is
+        deliberately not written dead here.
+
+        nanosyned's table declares ``kind`` with a ``DEFAULT 'program'``
+        where the shared one has none. Every write this store makes
+        supplies ``kind`` explicitly, so the default is unreachable, and
+        the table is renamed in place rather than rebuilt to lose it.
+        """
+        with self._db.transaction():
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute(
+                "ALTER TABLE records "
+                "RENAME COLUMN remap_digest TO extra_digest"
+            )
+            self._db.execute("DROP INDEX IF EXISTS records_kind_remap")
+            self._db.execute(_CREATE_KIND_EXTRA)
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # --- lifecycle -----------------------------------------------------------
 
