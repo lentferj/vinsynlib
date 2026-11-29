@@ -20,6 +20,10 @@ digest under the name ``remap_digest``. A file in that shape is renamed
 into the shared schema -- column, index and ``user_version`` -- inside one
 transaction, and a file whose shape says nothing this build recognises is
 still refused with the file left byte for byte as it was read.
+
+A second fixture is the file the legacy code itself wrote -- ten real
+records through its own insert path, digests and all -- so the rename
+holds for bytes no test here had a hand in building.
 """
 
 from __future__ import annotations
@@ -44,6 +48,21 @@ NANOSYNED_SCHEMA_VERSION = 3
 #: checked in so the migration is also pinned against a file none of the
 #: test's own code produced.
 FIXTURE = Path(__file__).parent / "fixtures" / "nanosyned_v3_library.db"
+
+#: The *real* fixture: the bytes nanosyned's legacy ``nano.syxdb`` wrote
+#: through its own insert path -- its ten golden digest-freeze records,
+#: with the true legacy digests in every row. The hand-built fixture
+#: above pins the shape; this one pins the values, which is the part a
+#: stand-in digest cannot vouch for. It is never opened read-write: the
+#: legacy store's own open stamps ``user_version``, so a fixture that
+#: edits itself proves nothing. Every test copies it into ``tmp_path``
+#: first and migrates the copy.
+REAL_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "nanosyned_real_v3_library.db"
+)
+
+#: The real fixture's row count: the ten golden digest-freeze records.
+REAL_ROW_COUNT = 10
 
 
 def _program_record(seed: int) -> bytes:
@@ -226,6 +245,26 @@ def _raw(path: Path) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
+@contextlib.contextmanager
+def _read_only(path: Path) -> Iterator[sqlite3.Connection]:
+    """A read-only connection, for reading a fixture without writing it.
+
+    ``mode=ro`` alone can still let SQLite create the WAL/SHM pair beside
+    the file it opened; ``immutable=1`` closes even that door, and is the
+    spelling the fixture dumper's own summary reads through -- a reader
+    that dirties its input would break the never-open-read-write promise
+    the real fixture's value rests on.
+    """
+    con = sqlite3.connect(
+        f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True
+    )
+    con.row_factory = sqlite3.Row
+    try:
+        yield con
+    finally:
+        con.close()
+
+
 def _version_of(path: Path) -> int:
     with _raw(path) as con:
         row = con.execute("PRAGMA user_version").fetchone()
@@ -314,6 +353,132 @@ def test_reopening_a_migrated_store_is_a_normal_open(v3_store: Path) -> None:
     with SyxLibrary(str(v3_store)) as library:
         assert len(library.list_records()) == 2
         assert _version_of(v3_store) == SCHEMA_VERSION
+
+
+# --- the real legacy file -------------------------------------------------
+
+
+@pytest.fixture
+def real_v3_store(tmp_path: Path) -> Path:
+    """The real legacy file, copied into ``tmp_path`` for one test.
+
+    The committed file is only ever read; a store open migrates in place,
+    and the migration is what the copy exists to receive.
+    """
+    path = tmp_path / "real.db"
+    shutil.copyfile(REAL_FIXTURE, path)
+    return path
+
+
+def test_a_real_legacy_store_migrates_to_the_shared_schema(
+    real_v3_store: Path,
+) -> None:
+    """The file the legacy code wrote migrates like the hand-built one.
+
+    Shape is the easy claim to test with stand-ins; this is the same
+    assertion over the real bytes, where an unexpected column, index or
+    version would only ever show up. The legacy file carries its own
+    index names and the ``remap_digest`` column; after one open they are
+    the shared ones and the version is the shared stamp.
+    """
+    with SyxLibrary(str(real_v3_store)) as library:
+        assert _version_of(real_v3_store) == SCHEMA_VERSION
+        indexes = {
+            str(row["name"])
+            for row in library._db.execute("PRAGMA index_list(records)")
+        }
+        assert indexes == {
+            "records_kind_sound",
+            "records_kind_extra",
+            "records_name_key",
+            "records_rating",
+            "records_active",
+        }
+        columns = {
+            str(row["name"])
+            for row in library._db.execute("PRAGMA table_info(records)")
+        }
+        assert "remap_digest" not in columns
+        assert "extra_digest" in columns
+
+
+def test_a_real_legacy_store_carries_its_digests_unchanged(
+    real_v3_store: Path,
+) -> None:
+    """Every digest the real file shipped survives the rename, value for value.
+
+    The digests are read with a plain read-only connection *before* the
+    migration touches the copy, then compared through the store: the
+    same ``sound_digest`` and ``full_digest`` under their own names, and
+    the same ``remap_digest`` value living under ``extra_digest``. A
+    migration that recomputed anything would need the instrument's
+    codec, which it does not have -- so the only honest outcome is
+    equality, and anything else is a bug this test exists to catch.
+    """
+    with _read_only(real_v3_store) as con:
+        before = {
+            int(row["id"]): (
+                str(row["sound_digest"]),
+                str(row["full_digest"]),
+                str(row["remap_digest"]),
+            )
+            for row in con.execute(
+                "SELECT id, sound_digest, full_digest, remap_digest "
+                "FROM records"
+            )
+        }
+    assert len(before) == REAL_ROW_COUNT
+    with SyxLibrary(str(real_v3_store)) as library:
+        for record_id, (sound, full, remap) in before.items():
+            row = library.get(record_id)
+            assert row.sound_digest == sound
+            assert row.full_digest == full
+            # The rename moves the column, never the value.
+            assert row.extra_digest == remap
+
+
+def test_the_real_legacy_rows_read_back_as_records(
+    real_v3_store: Path,
+) -> None:
+    """The migrated file is a store of records, not just a renamed table.
+
+    Ten rows went in through the legacy insert path; ten come back as
+    :class:`SyxRecord` s of the program kind, none soft-hidden -- the
+    dumper annotated rows but hid none. Names, provenance and
+    annotations are read back from the real columns, so a rename that
+    quietly dropped or garbled a field fails here too.
+    """
+    with SyxLibrary(str(real_v3_store)) as library:
+        rows = library.list_records(inactive=True)
+        assert len(rows) == REAL_ROW_COUNT
+        assert all(isinstance(row, SyxRecord) for row in rows)
+        assert all(row.kind == "program" for row in rows)
+        visible = library.list_records()
+        assert len(visible) == REAL_ROW_COUNT
+        first = library.get(1)
+        assert first.name == "Kilo Drift"
+        assert first.source_label == "plain"
+        assert first.source_kind == "syx"
+        assert first.favourite is True
+        assert first.rating == 3
+
+
+def test_a_migrated_real_store_reopens_as_a_normal_open(
+    real_v3_store: Path,
+) -> None:
+    """Idempotence, on bytes no test built: the migrated file reopens.
+
+    The first open stamps the shared version over a file the legacy code
+    wrote; the second must treat it as what it now is -- a shared file,
+    reopened, not refused and not migrated again. Proven on the real
+    fixture because a hand-built file cannot rule out a leftover the
+    legacy writer put in its header.
+    """
+    with SyxLibrary(str(real_v3_store)):
+        pass
+    with SyxLibrary(str(real_v3_store)) as library:
+        assert len(library.list_records(inactive=True)) == REAL_ROW_COUNT
+        assert _version_of(real_v3_store) == SCHEMA_VERSION
 
 
 def test_a_failed_migration_leaves_the_file_byte_identical(
