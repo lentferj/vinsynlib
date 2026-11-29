@@ -99,6 +99,22 @@ class AmbiguousCodec(FakeCodec):
         return record[2:4]
 
 
+class WithheldRemapCodec(FakeCodec):
+    """A remap tier the record itself can switch off.
+
+    A record whose tail byte sets bit 1 declares no remap tier at all.
+    Only the record-aware hook can say that, and the store must then
+    store no extra key for the row and run no looser lookup for such an
+    incoming record -- an empty-string key is not a key, and matching on
+    it would group every tier-less row into one phantom remap group.
+    """
+
+    def extra_mask_for(self, record: bytes, kind: str) -> Mask | None:
+        if record[-1] & 2:
+            return None
+        return super().extra_mask_for(record, kind)
+
+
 @pytest.fixture
 def codec() -> FakeCodec:
     """The manufacturer's half, injected into each test store."""
@@ -187,6 +203,24 @@ def test_a_codec_without_an_extra_mask_has_no_fallback() -> None:
         store.insert_record(PATCH, kind="patch")
         assert store.find_matches(b"AB\x01\x02\x06") == []
         assert [match.tier for match in store.find_matches(PATCH)] == ["full"]
+
+
+def test_the_remap_fallback_asks_the_record_aware_extra_hook() -> None:
+    codec = WithheldRemapCodec()
+    with SyxLibrary(":memory:", codec=codec) as store:
+        keyless_id = store.insert_record(b"AB\x01\x02\x02", kind="patch")
+        # The record's own hook answer withholds the tier, so the row
+        # stores no extra key rather than an empty-string one.
+        assert store.get(keyless_id).extra_digest == ""
+        remap_id = store.insert_record(b"AB\x01\x02\x00", kind="patch")
+        # A record whose hook answer keeps the tier falls back through it.
+        assert [
+            (match.row.id, match.tier)
+            for match in store.find_matches(b"AB\x01\x02\x01")
+        ] == [(remap_id, "remap")]
+        # One whose hook answer is None runs no looser lookup, and the
+        # keyless row is never a phantom remap hit for another record.
+        assert store.find_matches(b"AB\x01\x02\x03") == []
 
 
 def test_kind_is_resolved_from_the_record_width(library: SyxLibrary) -> None:

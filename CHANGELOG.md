@@ -42,6 +42,16 @@ device flows stay project-side, where the manufacturer put them.
   the keep-or-revert run out of three copies; `add_cli` supplies the `db-*`
   flag group in the family's order.
 
+- **Record-aware mask hooks (`syxdb.py`).** A codec's masks can be facts
+  about a record, not merely a kind -- nanosyned's output-routing and
+  remap bits sit where each sound block's keyboard/drum mode bit puts
+  them. The digest paths now ask `sound_mask_for(record, kind)` and
+  `extra_mask_for(record, kind)`, which default to the kind-only
+  `sound_mask(kind)` / `extra_mask(kind)`: static codecs are untouched,
+  and a record-dependent codec overrides the `_for` spellings instead of
+  guessing what its records have not told it. (From the nanosyned
+  adoption.)
+
 - **The browser screen, with the device left outside (`ui/library.py`).**
   `LibraryScreen` is the flow all three wrote: the shared columns, the
   `f * t n / V v s I c D i l w E esc` keys, import and dedupe chains, send,

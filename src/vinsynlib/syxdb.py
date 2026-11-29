@@ -40,6 +40,18 @@ lookup that the duplicate machinery uses but never auto-discards on.
 One digest per question, because collapsing them would make a rename
 look like a new patch and a remap look like a foreign one.
 
+**A mask is a fact about a record when the instrument says so.** Most
+masks are constants of a kind, but part of one can move with the record:
+in a nanosyned program, each sound block's keyboard/drum mode bit decides
+whether its output field is one two-bit keyboard field or ten drum
+fields, so a mask derived without the record would clear the wrong bits
+silently. The digest paths therefore ask the record-aware spellings,
+:meth:`RecordCodec.sound_mask_for` and :meth:`RecordCodec.extra_mask_for`,
+whose defaults defer to the kind-only ``sound_mask`` and ``extra_mask``.
+A static codec overrides nothing new; a record-dependent one overrides
+only the ``_for`` forms and never has to guess what its records have not
+told it.
+
 **A tier is a comparison, not a stored column.** ensqsqed reserved a
 ``tier`` column and never needed it: the tier is only meaningful
 relative to another row, and that other row changes with the query.
@@ -228,8 +240,15 @@ class RecordCodec(ABC):
     An ABC rather than a :class:`~typing.Protocol` on purpose. A
     protocol's methods do not exist at runtime for a dead-code checker
     to see, and the two abstract methods here are the contract every
-    adopter must implement -- ``extra_mask`` and ``fx_bytes`` default to
-    ``None`` because two of the three siblings have no such tier.
+    adopter must implement. The masks each come in two spellings: the
+    kind-only form answers for every record of a kind, and the
+    record-aware form (``sound_mask_for``, ``extra_mask_for``) is handed
+    the record too. The digest paths only ever ask the record-aware
+    form, whose defaults call the kind-only one -- so a codec with
+    static masks overrides nothing new, and a codec whose masks move
+    with the record overrides the ``_for`` spellings alone. ``fx_bytes``
+    defaults to ``None`` because two of the three siblings have no FX
+    tier, as ``extra_mask`` does for those with no remap one.
     """
 
     kinds: dict[str, KindSpec]
@@ -240,14 +259,46 @@ class RecordCodec(ABC):
 
     @abstractmethod
     def sound_mask(self, kind: str) -> Mask:
-        """Bits ignored when deciding whether two records sound the same."""
+        """Bits ignored when deciding whether two records sound the same.
+
+        The static convenience form: one answer for the whole kind. The
+        digest machinery never calls it directly -- it calls
+        :meth:`sound_mask_for`, which defaults to this -- so a codec
+        whose mask is record-dependent may raise here rather than guess
+        a mode its records have not told it yet.
+        """
+
+    def sound_mask_for(self, record: bytes, kind: str) -> Mask:
+        """The sound mask for one record.
+
+        A mask can be a fact about a record, not merely a kind: part of
+        it can sit where a mode bit inside the record puts it, and
+        deriving it without the record would clear the wrong bits
+        silently -- a drift no digest can survive, because the stored
+        keys would no longer mean what the lookups ask. The default
+        asks :meth:`sound_mask`, which serves every codec whose mask is
+        the same for the whole kind.
+        """
+        return self.sound_mask(kind)
 
     def extra_mask(self, kind: str) -> Mask | None:
         """Bits ignored only by the looser, remap/volatile lookup.
 
-        ``None`` means this instrument has no such tier (ensqsqed's case).
+        ``None`` means this instrument has no such tier (ensqsqed's
+        case). Like :meth:`sound_mask`, this is the static convenience
+        form; the looser lookup asks :meth:`extra_mask_for`.
         """
         return None
+
+    def extra_mask_for(self, record: bytes, kind: str) -> Mask | None:
+        """The extra mask for one record, or ``None`` for no looser tier.
+
+        Symmetric with :meth:`sound_mask_for`: a remap region can be
+        record-shaped too -- which bits the unit may rewrite depends on
+        the same mode bits as the routing does -- and the default
+        defers to the kind-only :meth:`extra_mask` for the static case.
+        """
+        return self.extra_mask(kind)
 
     def fx_bytes(self, record: bytes, kind: str) -> bytes | None:
         """The payload whose difference makes a duplicate FX-only.
@@ -261,15 +312,18 @@ class RecordCodec(ABC):
 def masked_sound(record: bytes, kind: str, codec: RecordCodec) -> bytes:
     """The record with the sound mask cleared, bit by bit.
 
-    Nothing else is touched -- the sound bytes travel through unchanged,
-    which is what makes the result a *sound* fingerprint rather than a
-    name fingerprint. Clearing is byte-wise so that a mask can name any
-    bit, not just whole bytes; the extra ``& 0xFF`` some callers use is
-    redundant in Python, where a byte masked with a negative number is
-    already back in range.
+    The mask is asked per record (:meth:`RecordCodec.sound_mask_for`):
+    for most codecs it is a kind constant, but one whose routing bits
+    sit where a mode bit puts them needs the record to say so, and the
+    fingerprint is the wrong place to guess. Nothing else is touched --
+    the sound bytes travel through unchanged, which is what makes the
+    result a *sound* fingerprint rather than a name fingerprint. Clearing
+    is byte-wise so that a mask can name any bit, not just whole bytes;
+    the extra ``& 0xFF`` some callers use is redundant in Python, where a
+    byte masked with a negative number is already back in range.
     """
     data = bytearray(record)
-    for bit in codec.sound_mask(kind).bits():
+    for bit in codec.sound_mask_for(record, kind).bits():
         data[bit >> 3] &= ~(1 << (bit & 7))
     return bytes(data)
 
@@ -292,9 +346,10 @@ def _extra_digest(record: bytes, kind: str, codec: RecordCodec) -> str:
     can then tell "no remap tier" from "a remap tier that matched". Where
     there is one, clearing both masks in the same bytearray keeps the extra
     key a strict weakening of the sound key -- a rename can never split a
-    remap group.
+    remap group. Both masks are asked per record, so a record-shaped remap
+    region is read out of the record it belongs to.
     """
-    extra = codec.extra_mask(kind)
+    extra = codec.extra_mask_for(record, kind)
     if extra is None:
         return ""
     data = bytearray(masked_sound(record, kind, codec))
@@ -1163,7 +1218,7 @@ class SyxLibrary:
             (kind, sound_digest(data, kind, codec)),
         ).fetchall()
         remap_only = False
-        if not rows and codec.extra_mask(kind) is not None:
+        if not rows and codec.extra_mask_for(data, kind) is not None:
             rows = self._db.execute(
                 f"SELECT {_COLUMNS} FROM records "  # noqa: S608
                 "WHERE kind = ? AND extra_digest = ? AND active = 1 "

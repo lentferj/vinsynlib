@@ -25,6 +25,7 @@ from vinsynlib.syxdb import (
     KindSpec,
     Mask,
     RecordCodec,
+    _extra_digest,
     full_digest,
     masked_sound,
     sound_digest,
@@ -78,6 +79,29 @@ class BareCodec(FakeCodec):
 
     def fx_bytes(self, record: bytes, kind: str) -> bytes | None:
         return None
+
+
+class ModeCodec(FakeCodec):
+    """Masks that move with mode bits in the tail byte.
+
+    The shape that forced the hooks: the static half is the kind's usual
+    mask, but one bit joins it only for records whose last byte sets bit
+    0, and the extra tier is withheld from records whose last byte sets
+    bit 1. Which bits clear is read out of the record, so the kind-only
+    answers could only guess -- and a guessed mask silently changes what
+    a duplicate means.
+    """
+
+    def sound_mask_for(self, record: bytes, kind: str) -> Mask:
+        base = super().sound_mask_for(record, kind)
+        if record[-1] & 1:
+            return Mask(*base.ranges, (39, 1))
+        return base
+
+    def extra_mask_for(self, record: bytes, kind: str) -> Mask | None:
+        if record[-1] & 2:
+            return None
+        return super().extra_mask_for(record, kind)
 
 
 def test_mask_bits_are_absolute_sorted_and_unique() -> None:
@@ -147,6 +171,41 @@ def test_extra_mask_and_fx_default_to_none_on_a_bare_codec() -> None:
     codec = BareCodec()
     assert codec.extra_mask("patch") is None
     assert codec.fx_bytes(b"ABCDE", "patch") is None
+
+
+def test_the_record_aware_hooks_default_to_the_kind_only_forms() -> None:
+    codec = FakeCodec()
+    record = b"AB\x01\x02\x07"
+    assert list(codec.sound_mask_for(record, "patch").bits()) == list(
+        codec.sound_mask("patch").bits()
+    )
+    assert codec.extra_mask_for(record, "patch") == codec.extra_mask("patch")
+    assert BareCodec().extra_mask_for(record, "patch") is None
+
+
+def test_masked_sound_and_sound_digest_ask_the_record_aware_hook() -> None:
+    codec = ModeCodec()
+    keyed = b"AB\x00\x00\x81"  # mode bit set: bit 39 is inside the mask
+    plain = b"AB\x00\x00\x01"
+    assert masked_sound(keyed, "patch", codec)[4] == 0x01
+    assert sound_digest(keyed, "patch", codec) == sound_digest(
+        plain, "patch", codec
+    )
+    bare = b"AB\x00\x00\x80"  # mode bit clear: bit 39 is sound again
+    assert masked_sound(bare, "patch", codec)[4] == 0x80
+    assert sound_digest(bare, "patch", codec) != sound_digest(
+        b"AB\x00\x00\x00", "patch", codec
+    )
+
+
+def test_the_extra_digest_asks_the_record_aware_extra_hook() -> None:
+    codec = ModeCodec()
+    static = b"AB\x01\x02\x04"  # neither mode bit: the kind's remap tier
+    withheld = b"AB\x01\x02\x06"  # bit 1 set: no remap tier for this one
+    assert _extra_digest(static, "patch", codec) == _extra_digest(
+        static, "patch", FakeCodec()
+    )
+    assert _extra_digest(withheld, "patch", codec) == ""
 
 
 def test_tier_is_full_when_sound_and_fx_match() -> None:
