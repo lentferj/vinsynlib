@@ -65,6 +65,26 @@ device flows stay project-side, where the manufacturer put them.
   computed before routing left the sound mask, and only the instrument
   codec can recompute them. (From the nanosyned adoption.)
 
+- **A row's bytes can be rewritten in place (`syxdb.py`).**
+  `SyxLibrary.set_record` replaces a row's record and recomputes the name,
+  `name_key` and all three digests exactly as `insert_record` would have
+  stored them, in one transaction: a digest is a lookup key, and one left
+  over from the old bytes would hide a rewritten row from every lookup
+  that asks the new ones. Kind, provenance and annotations stay — a
+  rewrite changes what a row *holds*, not what it *is* — and refusing a
+  rewrite (wrong width, wrong kind, missing id) leaves the row byte for
+  byte as it was. The looser lookup key is now public as `extra_digest`
+  for the same reason `sound_digest` is: a caller rewriting records
+  recomputes through the same paths the store does, not a private
+  spelling of them. `list_records`' `search=` is a case-insensitive
+  regular expression, as all three siblings' stores spelled a search
+  (ensqsqed compiled its pattern without the flag; nanosyned and x5ded,
+  the majority and the adopter this run is converting, match
+  case-insensitively), with an inline `(?-i:...)` to want the case back
+  and an invalid pattern refused as a `ValueError` that names the
+  compiler's own reason rather than quietly filtering nothing. (From the
+  nanosyned adoption.)
+
 - **The browser screen, with the device left outside (`ui/library.py`).**
   `LibraryScreen` is the flow all three wrote: the shared columns, the
   `f * t n / V v s I c D i l w E esc` keys, import and dedupe chains, send,

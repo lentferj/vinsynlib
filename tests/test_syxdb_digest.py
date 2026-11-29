@@ -25,7 +25,7 @@ from vinsynlib.syxdb import (
     KindSpec,
     Mask,
     RecordCodec,
-    _extra_digest,
+    extra_digest,
     full_digest,
     masked_sound,
     sound_digest,
@@ -202,10 +202,10 @@ def test_the_extra_digest_asks_the_record_aware_extra_hook() -> None:
     codec = ModeCodec()
     static = b"AB\x01\x02\x04"  # neither mode bit: the kind's remap tier
     withheld = b"AB\x01\x02\x06"  # bit 1 set: no remap tier for this one
-    assert _extra_digest(static, "patch", codec) == _extra_digest(
+    assert extra_digest(static, "patch", codec) == extra_digest(
         static, "patch", FakeCodec()
     )
-    assert _extra_digest(withheld, "patch", codec) == ""
+    assert extra_digest(withheld, "patch", codec) == ""
 
 
 def test_tier_is_full_when_sound_and_fx_match() -> None:

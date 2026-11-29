@@ -857,7 +857,7 @@ class LibraryScreen(ModalScreen[None]):
             )
 
         self.app.push_screen(
-            PromptScreen("Search by name:", self._search), done
+            PromptScreen("Search by name (regex):", self._search), done
         )
 
     def action_rating_filter(self) -> None:

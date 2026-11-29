@@ -69,6 +69,7 @@ import argparse
 import contextlib
 import hashlib
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -104,6 +105,7 @@ __all__ = [
     "apply_policy",
     "bind",
     "default_path",
+    "extra_digest",
     "full_digest",
     "masked_sound",
     "policy_of",
@@ -370,15 +372,17 @@ def full_digest(record: bytes) -> str:
     return hashlib.sha256(record).hexdigest()
 
 
-def _extra_digest(record: bytes, kind: str, codec: RecordCodec) -> str:
+def extra_digest(record: bytes, kind: str, codec: RecordCodec) -> str:
     """SHA-256 hex with the sound *and* extra masks cleared.
 
-    A codec with no extra mask has no looser key to offer, so it stores an
-    empty string rather than a second copy of :func:`sound_digest`: callers
-    can then tell "no remap tier" from "a remap tier that matched". Where
-    there is one, clearing both masks in the same bytearray keeps the extra
-    key a strict weakening of the sound key -- a rename can never split a
-    remap group. Both masks are asked per record, so a record-shaped remap
+    The looser lookup key -- nanosyned's ``remap_digest``, generalized to
+    whatever bits a codec says the unit rewrites itself. A codec with no
+    extra mask has no looser key to offer, so this is an empty string
+    rather than a second copy of :func:`sound_digest`: callers can then
+    tell "no remap tier" from "a remap tier that matched". Where there is
+    one, clearing both masks in the same bytearray keeps the extra key a
+    strict weakening of the sound key -- a rename can never split a remap
+    group. Both masks are asked per record, so a record-shaped remap
     region is read out of the record it belongs to.
     """
     extra = codec.extra_mask_for(record, kind)
@@ -1176,8 +1180,10 @@ class SyxLibrary:
         codec's own ``KindSpec``: a record is exactly one declared width or
         it is not that kind. A derived name is the instrument's own and is
         only ``rstrip``-ed, so a name centred on the unit keeps its leading
-        spaces; a human-supplied name is stripped at both ends. Neither is
-        ever rewritten afterwards. ``name_key`` is the lower-case form of
+        spaces; a human-supplied name is stripped at both ends. The
+        annotators never touch either; :meth:`set_record` recomputes them,
+        and only when the record bytes themselves are replaced.
+        ``name_key`` is the lower-case form of
         what is stored, which is what display groups on.
 
         The annotation fields default to an unmarked row. A device capture
@@ -1219,7 +1225,7 @@ class SyxLibrary:
                     label,
                     label.lower(),
                     sound_digest(data, kind, codec),
-                    _extra_digest(data, kind, codec),
+                    extra_digest(data, kind, codec),
                     full_digest(data),
                     source_kind,
                     source_path,
@@ -1238,6 +1244,78 @@ class SyxLibrary:
         if row is None:  # pragma: no cover -- the insert just ran
             raise RuntimeError("sysex library lost the row it just wrote")
         return int(row[0])
+
+    def set_record(
+        self,
+        record_id: int,
+        record: bytes | Sequence[int],
+        *,
+        kind: str | None = None,
+        name: str | None = None,
+    ) -> None:
+        """Replace one row's record bytes and recompute everything derived.
+
+        A byte-level rewrite -- nanosyned's Main-output compatibility pass
+        is the caller that asked for this -- changes what a row *holds*
+        without changing what it *is*: the kind, the provenance and the
+        annotations all stay, while the name, ``name_key`` and the three
+        digests are computed from the new bytes exactly as
+        :meth:`insert_record` would have stored them. Recomputing, rather
+        than leaving the old columns standing, is what keeps a rewritten
+        row findable: a digest is a lookup key, and a key left over from
+        the old bytes hides the row from every lookup that asks the new
+        ones -- and the opposite edit, a rewrite that skips the update,
+        would leave the store answering questions about bytes it no
+        longer has.
+
+        ``kind`` is the row's own by default; naming another kind is
+        refused, because a rewrite does not convert a row between record
+        shapes. ``name`` overrides the derived one, spelled the way
+        :meth:`insert_record` spells it: derived names keep their leading
+        centring, human ones are stripped at both ends. The checks run in
+        one transaction with the update, so a missing id (:class:`KeyError`)
+        or an invalid width or kind (:class:`ValueError`) leaves the row
+        byte for byte as it was.
+        """
+        codec = self._require_codec("rewriting records")
+        data = bytes(record)
+        with self._db.transaction():
+            stored = self.get(record_id)  # KeyError when the id is missing
+            effective = stored.kind if kind is None else kind
+            if kind is not None and kind != stored.kind:
+                raise ValueError(
+                    f"record {record_id} is a {stored.kind!r}; set_record "
+                    f"rewrites its bytes, not its kind (asked for {kind!r})"
+                )
+            spec = codec.kinds.get(effective)
+            if spec is None:
+                raise ValueError(
+                    f"unknown record kind {effective!r}; "
+                    f"known kinds: {', '.join(sorted(codec.kinds))}"
+                )
+            if len(data) != spec.record_bytes:
+                raise ValueError(
+                    f"a {effective} record is {spec.record_bytes} bytes, "
+                    f"not {len(data)}"
+                )
+            if name is None:
+                label = codec.name(data, effective).rstrip()
+            else:
+                label = name.strip()
+            self._db.execute(
+                "UPDATE records SET record = ?, name = ?, name_key = ?, "
+                "sound_digest = ?, extra_digest = ?, full_digest = ? "
+                "WHERE id = ?",
+                (
+                    data,
+                    label,
+                    label.lower(),
+                    sound_digest(data, effective, codec),
+                    extra_digest(data, effective, codec),
+                    full_digest(data),
+                    record_id,
+                ),
+            )
 
     def discard(
         self, record_id: int, *, merge_into: int | None = None
@@ -1348,7 +1426,7 @@ class SyxLibrary:
                 f"SELECT {_COLUMNS} FROM records "  # noqa: S608
                 "WHERE kind = ? AND extra_digest = ? AND active = 1 "
                 "ORDER BY id",
-                (kind, _extra_digest(data, kind, codec)),
+                (kind, extra_digest(data, kind, codec)),
             ).fetchall()
             remap_only = bool(rows)
         matches: list[SyxMatch] = []
@@ -1380,12 +1458,18 @@ class SyxLibrary:
     ) -> list[SyxRecord]:
         """Rows matching every given filter, in the requested order.
 
-        ``kind=None`` means every kind; ``search`` is a case-insensitive
-        substring match on the stored real name alone -- tags and notes are
-        annotations, not search fields, and treating them as such would make
-        a note about a patch look like a hit on its name. Python's own
-        ``lower`` is used deliberately: SQLite's is ASCII-only, and a name
-        can carry any character the instrument's encoding produced.
+        ``kind=None`` means every kind. ``search`` is a Python regular
+        expression read with :func:`re.search` against the stored real
+        name alone -- tags and notes are annotations, not search fields,
+        and treating them as such would make a note about a patch look
+        like a hit on its name. Matching is case-insensitive, as
+        nanosyned's and x5ded's own stores spelled a search; a pattern
+        that wants its case back says so inline (``(?-i:...)``), and
+        Python's own case folding is used deliberately, where SQLite's is
+        ASCII-only and a name can carry any character the instrument's
+        encoding produced. An expression that does not compile is refused
+        with :class:`ValueError` rather than quietly treated as no
+        filter.
 
         ``favourites`` is the three-way filter: ``None`` for all rows,
         ``True`` for favourites and ``False`` for non-favourites. Soft-hidden
@@ -1424,8 +1508,13 @@ class SyxLibrary:
             _to_record(row) for row in self._db.execute(sql, tuple(parameters))
         ]
         if search is not None:
-            needle = search.lower()
-            rows = [row for row in rows if needle in row.name.lower()]
+            try:
+                pattern = re.compile(search, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(
+                    f"{search!r} is not a valid regular expression: {exc}"
+                ) from exc
+            rows = [row for row in rows if pattern.search(row.name)]
         return rows
 
     def search(self, needle: str, **filters: Any) -> list[SyxRecord]:
