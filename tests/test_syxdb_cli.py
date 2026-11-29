@@ -147,20 +147,21 @@ def test_every_flag_is_added_in_family_order() -> None:
         ),
         (
             "--search",
-            "TEXT",
-            "show only records whose name contains TEXT",
+            "RE",
+            "show only records whose name matches RE, case-insensitively "
+            "unless the pattern says otherwise (?-i:...)",
         ),
-        ("--favs", None, "show only favourites"),
-        ("--non-favs", None, "show only non-favourites"),
+        ("--favs", None, "only favourites"),
+        ("--non-favs", None, "only non-favourites"),
         (
             "--rating-at-least",
-            "N",
-            "show only records rated this many stars or more",
+            "0-5",
+            "only rows rated this many stars or more",
         ),
         (
             "--rating-exactly",
-            "N",
-            "show only records rated exactly this many stars",
+            "0-5",
+            "only rows rated exactly this many stars",
         ),
     ],
 )
@@ -208,6 +209,29 @@ def test_omitted_flags_have_quiet_defaults() -> None:
     assert args.non_favs is False
     assert args.rating_at_least is None
     assert args.rating_exactly is None
+
+
+def test_dry_run_defaults_to_present() -> None:
+    """The default is the family's historical spelling: --dry-run is on."""
+    parser = _parser()
+    assert "--dry-run" in parser.format_help()
+    assert parser.parse_args([]).dry_run is False
+
+
+def test_dry_run_false_omits_the_flag_entirely() -> None:
+    """A capture has no dry run: no flag, no help line, no attribute.
+
+    An accepted-and-ignored flag would lie about what the command did,
+    which is exactly what add_cli refuses to ship; so the flag is not
+    there at all, and the namespace says nothing about it.
+    """
+    parser = argparse.ArgumentParser(prog="tool")
+    add_cli(parser, dry_run=False)
+    help_text = parser.format_help()
+    for flag in ("--dry-run", "insert nothing"):
+        assert flag not in help_text
+    args = parser.parse_args([])
+    assert not hasattr(args, "dry_run")
 
 
 def test_selection_false_leaves_the_filters_off() -> None:
@@ -321,20 +345,77 @@ def test_an_empty_filter_matches_every_row(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("needle", "expected"),
+    ("pattern", "name", "expected"),
     [
-        ("pad", True),
-        ("WARM", True),
-        ("warm pad", True),
-        ("arm", True),
-        ("Lead", False),
-        ("warm pad ", False),
+        ("pad", "Warm Pad", True),
+        ("WARM", "Warm Pad", True),
+        ("warm pad", "Warm Pad", True),
+        ("Warm", "warm pad", True),
+        ("^Warm", "Warm Pad", True),
+        ("^Pad", "Warm Pad", False),
+        ("Pad$", "Warm Pad", True),
+        ("Bell$", "Warm Pad", False),
+        ("pad|bell", "Cold Bell", True),
+        ("^warm.*pad$", "Warm Pad", True),
+        ("w.rm", "Warm Pad", True),
+        ("warm pad ", "Warm Pad", False),
+        # The opt-out the help text names: the group says its own case.
+        ("(?-i:warm)", "Warm Pad", False),
+        ("(?-i:Warm)", "Warm Pad", True),
     ],
 )
-def test_search_is_a_case_insensitive_substring_of_the_name(
-    needle: str, expected: bool
+def test_search_is_a_case_insensitive_regex_on_the_name(
+    pattern: str, name: str, expected: bool
 ) -> None:
-    assert SelectionFilter(search=needle).matches(_record()) is expected
+    selection = SelectionFilter(search=pattern)
+    assert selection.matches(_record(name=name)) is expected
+
+
+def test_an_empty_search_matches_every_name() -> None:
+    """The empty pattern is the no-filter answer, not an invalid one."""
+    assert SelectionFilter().matches(_record(name=""))
+    assert selection_of(_parser().parse_args(["--search", ""])).matches(
+        _record(name="anything")
+    )
+
+
+@pytest.mark.parametrize(
+    ("pattern", "why"),
+    [
+        ("(", "unterminated subpattern"),
+        ("*", "nothing to repeat"),
+    ],
+)
+def test_an_invalid_pattern_is_refused_by_selection_of(
+    pattern: str, why: str
+) -> None:
+    with pytest.raises(ValueError, match="regular expression") as exc:
+        selection_of(_parser().parse_args(["--search", pattern]))
+    # The store's refusal shape, so the family's one error line is one
+    # shape whoever compiled the pattern.
+    assert f"{pattern!r} is not a valid regular expression" in str(exc.value)
+    assert why in str(exc.value)
+
+
+def test_an_invalid_pattern_is_refused_at_construction() -> None:
+    """Direct construction gets the same refusal, not a later failure."""
+    with pytest.raises(ValueError, match="regular expression"):
+        SelectionFilter(search="(")
+
+
+def test_a_refused_filter_leaves_the_run_untouched() -> None:
+    """A command that builds its filter first touches no rows at all.
+
+    The refusal comes from construction, before any row is read and any
+    row is deleted; there is no partly-filtered middle state to leak.
+    """
+    rows = [_record(name="Warm Pad"), _record(name="Cold Bell")]
+    deleted: list[int] = []
+    with pytest.raises(ValueError, match="regular expression"):
+        selection = selection_of(_parser().parse_args(["--search", "("]))
+        deleted.extend(row.id for row in rows if selection.matches(row))
+    assert deleted == []
+    assert [row.name for row in rows] == ["Warm Pad", "Cold Bell"]
 
 
 def test_search_does_not_look_at_tags_or_notes() -> None:

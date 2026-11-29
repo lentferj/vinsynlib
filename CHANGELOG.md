@@ -42,6 +42,15 @@ device flows stay project-side, where the manufacturer put them.
   the keep-or-revert run out of three copies; `add_cli` supplies the `db-*`
   flag group in the family's order.
 
+- **The CLI selection layer speaks the store's regex (`syxdb.py`).**
+  `SelectionFilter`'s search is now the same case-insensitive
+  `re.search` against the name alone that `list_records` runs, `--search`
+  takes metavar `RE`, and a pattern that does not compile is refused at
+  construction by `selection_of` with the store's one-line ValueError --
+  not quietly treated as a substring or a late failure. `add_cli` gains a
+  `dry_run=False` keyword for commands that have no dry run to offer, so
+  an accepted-and-ignored flag never ships. (From the nanosyned adoption.)
+
 - **Record-aware mask hooks (`syxdb.py`).** A codec's masks can be facts
   about a record, not merely a kind -- nanosyned's output-routing and
   remap bits sit where each sound block's keyboard/drum mode bit puts

@@ -75,7 +75,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, cast
 
@@ -707,7 +707,10 @@ class ImportRun:
 
 
 def add_cli(
-    parser: argparse.ArgumentParser, *, selection: bool = True
+    parser: argparse.ArgumentParser,
+    *,
+    selection: bool = True,
+    dry_run: bool = True,
 ) -> None:
     """Put the family's ``db-*`` options on ``parser``, in family order.
 
@@ -720,6 +723,11 @@ def add_cli(
 
     ``selection=False`` is for commands that only change rows by id: they
     get no filters that would have nothing to filter.
+
+    ``dry_run=False`` is for commands that have no dry run to offer: a
+    capture reads the device either way, so an accepted-and-ignored
+    ``--dry-run`` would lie about what it did. The default keeps the flag
+    on every command that inserts on request.
     """
     parser.add_argument(
         "--db",
@@ -728,13 +736,14 @@ def add_cli(
         help="the library file, instead of the default beside the favourites "
         "database",
     )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=False,
-        help="list what would be inserted, and insert nothing; creates no "
-        "library file",
-    )
+    if dry_run:
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            default=False,
+            help="list what would be inserted, and insert nothing; creates no "
+            "library file",
+        )
     policy = parser.add_mutually_exclusive_group()
     policy.add_argument(
         "--no-dupe-check",
@@ -765,36 +774,37 @@ def add_cli(
     parser.add_argument(
         "--search",
         default=None,
-        metavar="TEXT",
-        help="show only records whose name contains TEXT",
+        metavar="RE",
+        help="show only records whose name matches RE, case-insensitively "
+        "unless the pattern says otherwise (?-i:...)",
     )
     view = parser.add_mutually_exclusive_group()
     view.add_argument(
         "--favs",
         action="store_true",
         default=False,
-        help="show only favourites",
+        help="only favourites",
     )
     view.add_argument(
         "--non-favs",
         action="store_true",
         default=False,
-        help="show only non-favourites",
+        help="only non-favourites",
     )
     rating = parser.add_mutually_exclusive_group()
     rating.add_argument(
         "--rating-at-least",
         type=int,
         default=None,
-        metavar="N",
-        help="show only records rated this many stars or more",
+        metavar="0-5",
+        help="only rows rated this many stars or more",
     )
     rating.add_argument(
         "--rating-exactly",
         type=int,
         default=None,
-        metavar="N",
-        help="show only records rated exactly this many stars",
+        metavar="0-5",
+        help="only rows rated exactly this many stars",
     )
 
 
@@ -826,17 +836,41 @@ class SelectionFilter:
     favs: bool | None = None
     rating_at_least: int | None = None
     rating_equal: int | None = None
+    # The compiled search, held so ``matches`` compiles once per filter
+    # instead of once per row. Not part of the value: two filters with the
+    # same questions are still equal, and it is not printed or passed on.
+    _pattern: re.Pattern[str] | None = field(
+        init=False, repr=False, compare=False, default=None
+    )
+
+    def __post_init__(self) -> None:
+        if self.search:
+            try:
+                pattern = re.compile(self.search, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(
+                    f"{self.search!r} is not a valid regular expression: {exc}"
+                ) from exc
+            object.__setattr__(self, "_pattern", pattern)
 
     def matches(self, record: SyxRecord) -> bool:
         """Whether one row answers every question this filter asks.
 
-        Search is a case-insensitive substring of the real name alone:
-        tags and notes say something *about* a patch, not its name, and
-        making them searchable would turn a note into a false hit.
+        Search is the store's own spelling: a regular expression read with
+        :func:`re.search` against the real name alone -- tags and notes say
+        something *about* a patch, not its name, and making them searchable
+        would turn a note into a false hit. Matching is case-insensitive,
+        as nanosyned's and x5ded's own stores spelled a search; a pattern
+        that wants its case back says so inline (``(?-i:...)``). The
+        pattern is compiled once, when the filter is built, and a pattern
+        that does not compile is refused there -- a filter that failed
+        quietly, or only on the tenth row, would make a listing or a
+        delete lie about what it matched.
         """
+        if self._pattern is not None and not self._pattern.search(record.name):
+            return False
         return (
-            (not self.search or self.search.lower() in record.name.lower())
-            and (self.favs is None or self.favs == record.favourite)
+            (self.favs is None or self.favs == record.favourite)
             and (
                 self.rating_at_least is None
                 or record.rating >= self.rating_at_least
@@ -852,7 +886,11 @@ def selection_of(args: argparse.Namespace) -> SelectionFilter:
 
     The favourite flags share one three-way answer, so a command line with
     neither says "both" rather than "no". An absent search becomes the
-    empty needle, which every name contains.
+    empty pattern, which every name matches. The search is the store's
+    regular-expression spelling, so a pattern that does not compile is
+    refused here, before any row is read: the :class:`ValueError` names
+    the pattern and the compiler's reason, and the command that builds
+    its filter first therefore touches nothing.
     """
     favs: bool | None = None
     if getattr(args, "favs", False):
