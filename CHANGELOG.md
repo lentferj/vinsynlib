@@ -129,6 +129,16 @@ device flows stay project-side, where the manufacturer put them.
   knowledge lives here. The frames go back to the caller, because what a
   message means is the project's question.
 
+- **The capture seam carries annotations, failures and refusals
+  (`ui/library.py`).** `CaptureSource.items()` now returns frozen
+  `CaptureItem`s whose `favourite`/`rating`/`tags`/`note` the screen
+  copies verbatim into `insert_record`; an optional duck-typed
+  `failures()` member (or plain `failures` attribute) names the slots a
+  sweep could not read in the capture report; a send handler's refusal is
+  rendered as the send result instead of escaping `action_send`; and a
+  failed audition after a verified load names its reason from
+  `PreviewResult.detail`. (From the nanosyned adoption.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

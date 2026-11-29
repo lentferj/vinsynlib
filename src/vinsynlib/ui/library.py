@@ -18,7 +18,10 @@ executor takes the bank from here with its usual gate, backup and
 read-back verify. Rows carry the library's ``favourite`` and ``rating``
 annotations, and the bank carries ``library_selection``, so a downstream
 mapping screen may offer the same filters it would in the library while a
-file import stays filter-free.
+file import stays filter-free. A capture is the mirror image: its items
+carry whatever the project annotates its slots with, and the screen copies
+those annotations verbatim into the rows it stores, while the adapter's
+optional ``failures`` channel names the slots that did not answer.
 
 Preview outcomes are data, not a message string: a load that reads back
 differently only in ROM-remap bits is a remap, not a mismatch, and a locked
@@ -70,6 +73,7 @@ __all__ = [
     "PREVIEW_REFUSED",
     "PREVIEW_REMAP",
     "PREVIEW_VERIFIED",
+    "CaptureItem",
     "CaptureSource",
     "DryRunResult",
     "LibraryScreen",
@@ -129,7 +133,9 @@ class SourceRow:
     ``slot`` is the library's source slot when there is one; a row built
     from a file import may have none. The annotations travel with the
     bytes so the receiving screen can narrow a library selection without
-    reaching back into the store.
+    reaching back into the store, and a capture's ``tags`` and ``note``
+    ride the same walk into ``insert_record`` -- defaults keep file-sourced
+    rows unannotated rather than inventing text.
     """
 
     name: str
@@ -138,11 +144,37 @@ class SourceRow:
     slot: int | None = None
     favourite: bool = False
     rating: int = 0
+    tags: str = ""
+    note: str = ""
     # Provenance is part of the row so a device capture can travel through
     # the same insert chain as a file import without a second walk. Defaults
     # keep file-sourced rows marked as neither device nor labelled.
     source_kind: str = ""
     source_label: str = ""
+
+
+@dataclass(frozen=True)
+class CaptureItem:
+    """One item a capture found, with the annotations to store beside it.
+
+    Every field is the capture source's to supply: the device facts
+    (``slot``, ``name``, ``record``, ``kind``) and the annotations to copy
+    onto the new row (``favourite``, ``rating``, ``tags``, ``note``), read
+    from whatever the project annotates its slots with -- a copy made at
+    capture time, so changing either store later does not follow the
+    other. The screen copies the annotation fields verbatim into the
+    inserted row's ``insert_record`` call; it reads nothing back, fills
+    in nothing, and decides nothing about them.
+    """
+
+    slot: int
+    name: str
+    record: bytes
+    kind: str
+    favourite: bool = False
+    rating: int = 0
+    tags: str = ""
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -179,13 +211,24 @@ class CaptureSource(Protocol):
     """Project-side capture: the device reads have already happened.
 
     The library calls this to learn what the project found, never to
-    drive the exchange. ``items`` is ``(slot, name, record, kind)`` in
-    device order; a read-mostly adapter may implement only this protocol.
+    drive the exchange. ``items`` is a list of :class:`CaptureItem` in
+    device order, each carrying its slot's annotations, so the screen can
+    store a captured row exactly as the project's own favourites describe
+    it. A read-mostly adapter may implement only this protocol.
+
+    A source may also name why slots are missing through an optional
+    ``failures`` channel returning ``(slot, sentence)`` pairs for the most
+    recent sweep. The screen reads the channel duck-typed after
+    ``items()`` -- a callable ``failures()`` is called, a plain
+    ``failures`` sequence attribute is read as it stands, and absence is
+    an honest "nothing failed" -- and copies the sentences verbatim into
+    the capture report. There is no third spelling to add: the adapter
+    chooses whichever its existing sweep already keeps.
     """
 
     def label(self) -> str: ...
 
-    def items(self) -> list[tuple[int, str, bytes, str]]: ...
+    def items(self) -> list[CaptureItem]: ...
 
 
 @runtime_checkable
@@ -305,6 +348,23 @@ def _duplicate_prompt(number: int, row: SourceRow, match: Any) -> str:
 def _literal(text: Any) -> str:
     """Stored text as markup that renders as itself, never as a tag."""
     return markup_escape(str(text))
+
+
+def _capture_failures(source: Any) -> list[tuple[int, str]]:
+    """The capture's per-slot failure sentences, in either spelling.
+
+    The channel is optional and duck-typed, like the write gate's two
+    spellings of "locked": a callable ``failures()`` is called, a plain
+    ``failures`` sequence attribute is read as it stands, and anything
+    else -- absence included -- means the sweep had nothing to name. The
+    pairs are coerced here so the report can trust an int slot and a
+    text sentence whatever the adapter kept.
+    """
+    channel = getattr(source, "failures", None)
+    pairs: Any = channel() if callable(channel) else channel
+    if not isinstance(pairs, (list, tuple)):
+        return []
+    return [(int(slot), str(sentence)) for slot, sentence in pairs]
 
 
 def _added_text(record: Any) -> str:
@@ -1067,6 +1127,8 @@ class LibraryScreen(ModalScreen[None]):
                     source_slot=row.slot,
                     favourite=row.favourite,
                     rating=row.rating,
+                    tags=row.tags,
+                    note=row.note,
                 )
             except (KeyError, ValueError, RuntimeError) as exc:
                 error_stop(index, row, exc)
@@ -1197,7 +1259,10 @@ class LibraryScreen(ModalScreen[None]):
         The adapter has done the MIDI work; this screen only walks what it
         found. Items become the same rows an import hands to
         :meth:`_run_import`, tagged with the device label and their slots,
-        so one policy question and one insert chain serve both entry points.
+        so one policy question and one insert chain serve both entry
+        points. Each item's annotations travel verbatim into the inserted
+        row, and any per-slot failure sentences the adapter named ride the
+        closing report after the sweep's own counts.
         """
         if self._refuse_if_busy():
             return
@@ -1211,6 +1276,7 @@ class LibraryScreen(ModalScreen[None]):
         try:
             label = source.label()
             raw = source.items()
+            failures = _capture_failures(source)
         except (OSError, ValueError) as exc:
             self._say(
                 f"could not read capture source: {_literal(exc)}", refused=True
@@ -1218,19 +1284,28 @@ class LibraryScreen(ModalScreen[None]):
             return
         rows = [
             SourceRow(
-                name,
-                record,
-                kind,
-                slot=slot,
+                item.name,
+                item.record,
+                item.kind,
+                slot=item.slot,
+                favourite=item.favourite,
+                rating=item.rating,
+                tags=item.tags,
+                note=item.note,
                 source_kind="device",
                 source_label=label,
             )
-            for slot, name, record, kind in raw
+            for item in raw
         ]
         if not rows:
             self._say("nothing to capture")
             return
         tail = f" from {_literal(label)}"
+        if failures:
+            named = "; ".join(
+                f"{slot}: {_literal(sentence)}" for slot, sentence in failures
+            )
+            tail += f"; {len(failures)} failed slot(s): {named}"
         self._choose_policy(
             lambda policy: self._run_import(
                 rows, policy, verb="captured", tail=tail, include_asked=False
@@ -1411,7 +1486,10 @@ class LibraryScreen(ModalScreen[None]):
         receiving flow plans one kind of dump at a time. The handler owns its
         own gate, backup and read-back verify; this screen writes nothing
         and leaves the chain flag alone because the handler opens its own
-        screens.
+        screens. A handler that refuses -- an unwired seam, a planner that
+        cannot take the selection -- is reported, not raised: its message
+        becomes the send result, whatever type it rode in on, so the
+        browser stays up and the reason is the last thing shown.
         """
         if self._refuse_if_busy():
             return
@@ -1445,7 +1523,14 @@ class LibraryScreen(ModalScreen[None]):
             ),
             library_selection=True,
         )
-        handler(bank)
+        try:
+            handler(bank)
+        except Exception as exc:
+            # The handler's refusals and failures are the send's result,
+            # not a crash: render the message whatever the type, the way a
+            # failed preview is reported instead of taking the screen down.
+            self._say(f"send: {_literal(exc)}", refused=True)
+            return
         self._say(f"handed {len(bank.rows)} row(s) to the sender")
 
     # A hidden test may spell the send key by its longer sibling name.
@@ -1504,7 +1589,14 @@ class LibraryScreen(ModalScreen[None]):
         """
         detail = _literal(result.detail)
         if result.outcome == PREVIEW_VERIFIED:
-            self._say("preview: loaded and verified")
+            message = "preview: loaded and verified"
+            # A failed audition after a verified load rides ``detail`` with
+            # ``played=False``; a verified verdict with a successful
+            # audition carries no detail, so the guard keeps the line to
+            # the sentence that matters.
+            if not result.played and result.detail:
+                message += f"; {detail}"
+            self._say(message)
         elif result.outcome == PREVIEW_REMAP:
             self._say(f"preview: loaded; {detail}")
         elif result.outcome == PREVIEW_MISMATCH:

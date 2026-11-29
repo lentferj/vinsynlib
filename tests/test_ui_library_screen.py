@@ -29,6 +29,7 @@ from vinsynlib.ui.library import (
     PREVIEW_REFUSED,
     PREVIEW_REMAP,
     PREVIEW_VERIFIED,
+    CaptureItem,
     LibraryScreen,
     PreviewResult,
     SourceBank,
@@ -962,20 +963,35 @@ class FakeCaptureSource:
     """A device adapter whose reads already happened on the main thread."""
 
     def __init__(
-        self, label: str, items: list[tuple[int, str, bytes, str]]
+        self,
+        label: str,
+        items: list[CaptureItem],
+        failures: Any = None,
     ) -> None:
         self._label = label
         self._items = items
+        if failures is not None:
+            self.failures = failures
 
     def label(self) -> str:
         return self._label
 
-    def items(self) -> list[tuple[int, str, bytes, str]]:
+    def items(self) -> list[CaptureItem]:
         return list(self._items)
 
 
-CAPTURE_DUP = (1, "Dup", b"AB\x01\x02\x03\x00", "patch")
-CAPTURE_FRESH = (2, "Fresh", FRESH.record, "patch")
+CAPTURE_DUP = CaptureItem(1, "Dup", b"AB\x01\x02\x03\x00", "patch")
+CAPTURE_FRESH = CaptureItem(2, "Fresh", FRESH.record, "patch")
+CAPTURE_FAVOURITE = CaptureItem(
+    5,
+    "Held",
+    FRESH.record,
+    "patch",
+    favourite=True,
+    rating=2,
+    tags="warm",
+    note="from the slot",
+)
 
 
 async def test_c_inserts_captured_rows_with_device_provenance() -> None:
@@ -1091,6 +1107,91 @@ async def test_capture_cancel_names_the_capture() -> None:
         await pilot.pause()
         assert pilot.app.screen is screen
         assert pilot.app.last_status == "capture cancelled"
+
+
+async def test_a_captured_slot_carries_its_annotations_into_the_row() -> None:
+    # The favourite, rating, tags and note a capture source pins on an
+    # item are copied verbatim onto the stored row -- the same behavior
+    # the sibling app's capture used to hand-write around the screen.
+    store = _import_store()
+    source = FakeCaptureSource("USER", [CAPTURE_FAVOURITE])
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)  # bypass: insert straight away
+        assert pilot.app.screen is screen
+        inserted = [
+            row for row in store.list_records() if row.source_slot == 5
+        ]
+        assert len(inserted) == 1
+        assert inserted[0].favourite is True
+        assert inserted[0].rating == 2
+        assert inserted[0].tags == "warm"
+        assert inserted[0].note == "from the slot"
+
+
+async def test_the_capture_report_names_the_failed_slots() -> None:
+    # The failures channel rides the closing report after the sweep's own
+    # counts, in the same status line -- a silent skip is how a user comes
+    # to believe slot 3 was captured.
+    store = _import_store()
+    source = FakeCaptureSource(
+        "USER",
+        [CAPTURE_FRESH],
+        failures=[(3, "cannot read user program 003: no reply")],
+    )
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        assert pilot.app.screen is screen
+        assert store.count() == 2
+        app = cast(CallbackApp, pilot.app)
+        assert app.last_status == (
+            "captured 1, skipped 0 from USER; "
+            "1 failed slot(s): 3: cannot read user program 003: no reply"
+        )
+        assert app.last_status_refused is False
+
+
+async def test_the_failures_channel_is_read_as_a_method_too() -> None:
+    store = _import_store()
+    source = FakeCaptureSource(
+        "USER",
+        [CAPTURE_FRESH],
+        failures=lambda: [(7, "no reply to user program request 007")],
+    )
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        app = cast(CallbackApp, pilot.app)
+        assert "1 failed slot(s): 7: no reply to user program request 007" in (
+            app.last_status
+        )
+
+
+async def test_a_source_without_a_failures_channel_captures_quietly() -> None:
+    store = _import_store()
+    source = FakeCaptureSource("USER", [CAPTURE_FRESH])
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        app = cast(CallbackApp, pilot.app)
+        assert app.last_status == "captured 1, skipped 0 from USER"
 
 
 # --- dedupe and erase --------------------------------------------------------
@@ -1395,20 +1496,68 @@ async def test_i_send_is_refused_while_a_chain_is_live() -> None:
         assert banks == []
 
 
+async def test_a_handler_refusal_becomes_the_send_result() -> None:
+    # A planner that refuses -- an unwired seam, a selection the device
+    # cannot take -- is reported, not raised: the browser stays up and the
+    # reason is the last thing shown.
+    def refusing(bank: SourceBank) -> None:
+        raise ValueError("the selection holds more rows than the bank takes")
+
+    screen = LibraryScreen(_store(), send_handler=refusing)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("i")
+        await pilot.pause()
+        assert app.last_status == (
+            "send: the selection holds more rows than the bank takes"
+        )
+        assert app.last_status_refused is True
+        assert app.screen is screen  # no exception tore the app down
+        assert screen.chain_live is False
+        # And the screen is still responsive afterwards.
+        await pilot.press("v")
+        await pilot.pause()
+        assert app.last_status == "view: favourites only"
+
+
+async def test_a_handler_failure_of_any_type_is_reported_not_raised() -> None:
+    def broken(bank: SourceBank) -> None:
+        raise RuntimeError("the import executor never opened")
+
+    screen = LibraryScreen(_store(), send_handler=broken)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("i")
+        await pilot.pause()
+        assert app.last_status == "send: the import executor never opened"
+        assert app.last_status_refused is True
+        assert app.screen is screen
+
+
 # --- preview -----------------------------------------------------------------
 
 
 class FakePreviewer:
     """A synchronous adapter that returns one verdict and records its calls."""
 
-    def __init__(self, outcome: str, detail: str = "") -> None:
+    def __init__(
+        self,
+        outcome: str,
+        detail: str = "",
+        played: bool = False,
+    ) -> None:
         self.outcome = outcome
         self.detail = detail
+        self.played = played
         self.calls: list[tuple[bytes, str]] = []
 
     def preview(self, record: bytes, kind: str) -> PreviewResult:
         self.calls.append((bytes(record), kind))
-        return PreviewResult(self.outcome, self.detail)
+        return PreviewResult(self.outcome, self.detail, self.played)
 
 
 class FakeGate:
@@ -1469,6 +1618,42 @@ async def test_l_maps_every_preview_outcome(
         assert app.last_status_refused is refused
         assert previewer.calls == [(b"AB\x01\x02\x03", "patch")]
         assert pilot.app.screen is screen
+
+
+async def test_a_failed_audition_after_a_verified_load_is_named() -> None:
+    # The verdict stayed verified but the audition never happened: the
+    # reason rides ``detail`` with ``played=False``, so the line shows
+    # both instead of reporting a success that did not entirely happen.
+    previewer = FakePreviewer(
+        PREVIEW_VERIFIED, detail="audition failed: no voices"
+    )
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("l")
+        await pilot.pause()
+        assert app.last_status == (
+            "preview: loaded and verified; audition failed: no voices"
+        )
+        assert app.last_status_refused is False
+        assert pilot.app.screen is screen
+
+
+async def test_a_verified_load_with_a_played_audition_names_nothing() -> None:
+    # A verified verdict with a successful audition carries no detail, and
+    # the line stays the plain one.
+    previewer = FakePreviewer(PREVIEW_VERIFIED, detail="", played=True)
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("l")
+        await pilot.pause()
+        assert app.last_status == "preview: loaded and verified"
+        assert app.last_status_refused is False
 
 
 async def test_preview_refusal_names_the_arming_key() -> None:

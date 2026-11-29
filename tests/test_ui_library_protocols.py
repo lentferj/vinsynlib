@@ -15,6 +15,7 @@ from vinsynlib.ui.library import (
     PREVIEW_REFUSED,
     PREVIEW_REMAP,
     PREVIEW_VERIFIED,
+    CaptureItem,
     CaptureSource,
     Previewer,
     PreviewResult,
@@ -30,8 +31,8 @@ class CaptureOnly:
     def label(self) -> str:
         return "device bank 1"
 
-    def items(self) -> list[tuple[int, str, bytes, str]]:
-        return [(1, "Patch", b"\xf0\x01\xf7", "program")]
+    def items(self) -> list[CaptureItem]:
+        return [CaptureItem(1, "Patch", b"\xf0\x01\xf7", "program")]
 
 
 class SenderOnly:
@@ -62,8 +63,8 @@ class FullAdapter(CaptureOnly, SenderOnly, PreviewOnly):
 def _capture(source: CaptureSource) -> tuple[str, list[SourceRow]]:
     """A consumer typed against the capture capability alone."""
     rows = [
-        SourceRow(name, record, kind, slot=slot)
-        for slot, name, record, kind in source.items()
+        SourceRow(item.name, item.record, item.kind, slot=item.slot)
+        for item in source.items()
     ]
     return source.label(), rows
 
@@ -83,6 +84,50 @@ def test_source_row_annotations_are_explicit() -> None:
     assert row.slot == 7
     assert row.favourite is True
     assert row.rating == 4
+
+
+def test_source_row_carries_tags_and_note() -> None:
+    row = SourceRow("Patch", b"\xf0\xf7", "program", tags="warm", note="held")
+    assert row.tags == "warm"
+    assert row.note == "held"
+
+
+def test_capture_item_defaults_are_unannotated() -> None:
+    item = CaptureItem(3, "Patch", b"\xf0\x01\xf7", "program")
+    assert item.slot == 3
+    assert item.name == "Patch"
+    assert item.record == b"\xf0\x01\xf7"
+    assert item.kind == "program"
+    assert item.favourite is False
+    assert item.rating == 0
+    assert item.tags == ""
+    assert item.note == ""
+
+
+def test_capture_item_carries_the_slot_annotations() -> None:
+    item = CaptureItem(
+        5,
+        "Patch",
+        b"\xf0\x01\xf7",
+        "program",
+        favourite=True,
+        rating=2,
+        tags="warm",
+        note="held",
+    )
+    assert item.favourite is True
+    assert item.rating == 2
+    assert item.tags == "warm"
+    assert item.note == "held"
+
+
+@pytest.mark.parametrize(
+    ("instance", "field"),
+    [(CaptureItem(1, "P", b"\xf0\xf7", "patch"), "name")],
+)
+def test_capture_item_is_frozen(instance: CaptureItem, field: str) -> None:
+    with pytest.raises(FrozenInstanceError):
+        setattr(instance, field, "changed")
 
 
 def test_source_bank_defaults() -> None:
