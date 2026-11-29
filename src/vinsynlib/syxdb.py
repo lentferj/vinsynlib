@@ -1322,17 +1322,21 @@ class SyxLibrary:
     ) -> None:
         """Hard-delete one row, folding its annotations into a survivor.
 
-        Without a survivor this is a plain delete, and a missing id is a
-        :class:`KeyError`. With one, the survivor keeps the higher rating,
-        becomes a favourite if either row was, and takes the discarded tags,
-        note and earlier ``imported_at`` only where it has none of its own --
-        tags are never concatenated, the survivor's list wins when it has
-        one. Its record and therefore its digests are untouched: a merge is
-        an annotation operation, not a rewrite of the sound.
+        Without a survivor this is a plain delete of the one row the
+        caller named, and a missing id there is a :class:`KeyError`. With
+        one, the survivor keeps the higher rating, becomes a favourite if
+        either row was, and takes the discarded tags, note and earlier
+        ``imported_at`` only where it has none of its own -- tags are
+        never concatenated, the survivor's list wins when it has one. Its
+        record and therefore its digests are untouched: a merge is an
+        annotation operation, not a rewrite of the sound.
 
-        Both ids must exist and differ, or nothing is deleted: a self-merge
-        and a missing survivor are :class:`ValueError` (the latter named for
-        the id), so the caller can name the row that was wrong to the user.
+        Both ids must exist and differ, or nothing is deleted. With a
+        merge requested, either id missing is :class:`ValueError` naming
+        the id -- the merge is refused whole, not half-done, and the
+        caller can put the row that was wrong in front of the user. A
+        plain delete of a missing id stays a :class:`KeyError`: there the
+        caller asked for that one row, so the miss is reported as a miss.
         """
         if merge_into is not None and merge_into == record_id:
             raise ValueError(
@@ -1340,9 +1344,13 @@ class SyxLibrary:
                 "that would discard the row it merges into"
             )
         with self._db.transaction():
-            doomed = self.get(record_id)  # KeyError when it is missing
-            if merge_into is not None:
-                survivor = self._row_or_refuse(merge_into)
+            if merge_into is None:
+                # Existence check only: the caller named one specific row
+                # to delete, so a miss there is reported as a KeyError.
+                self.get(record_id)
+            else:
+                doomed = self._row_or_refuse(record_id, role="discard")
+                survivor = self._row_or_refuse(merge_into, role="merge into")
                 self._db.execute(
                     "UPDATE records SET rating = ?, favourite = ?, tags = ?, "
                     "note = ?, imported_at = ? WHERE id = ?",
@@ -1357,13 +1365,17 @@ class SyxLibrary:
                 )
             self._db.execute("DELETE FROM records WHERE id = ?", (record_id,))
 
-    def _row_or_refuse(self, record_id: int) -> SyxRecord:
-        """One row for a merge, refused by id when it is not there."""
+    def _row_or_refuse(self, record_id: int, *, role: str) -> SyxRecord:
+        """One merge row, refused by id when the library does not have it.
+
+        The refusal carries the id and the row's role in the merge, so
+        either half missing reads as the same ValueError to the caller.
+        """
         try:
             return self.get(record_id)
         except KeyError as exc:
             raise ValueError(
-                f"no library record with id {record_id} to merge into"
+                f"no library record with id {record_id} to {role}"
             ) from exc
 
     # --- reading -------------------------------------------------------------

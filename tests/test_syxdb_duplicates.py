@@ -421,15 +421,35 @@ def test_merge_keeps_populated_fields_and_later_time(
     assert library.get(survivor_id) == survivor
 
 
-def test_self_merge_and_missing_survivor_are_refused(
+def test_self_merge_and_either_missing_id_are_refused(
     library: SyxLibrary,
 ) -> None:
     doomed_id = library.insert_record(PATCH, kind="patch")
+    survivor_id = library.insert_record(PATCH, kind="patch")
     with pytest.raises(ValueError, match="itself"):
         library.discard(doomed_id, merge_into=doomed_id)
     with pytest.raises(ValueError, match="99"):
         library.discard(doomed_id, merge_into=99)
-    # The failed merges are transactions: the doomed row is still here.
+    with pytest.raises(ValueError, match="99"):
+        library.discard(99, merge_into=survivor_id)
+    # A refused merge is a whole refused merge: the survivor keeps its
+    # annotations and the doomed row is still here.
+    assert library.get(survivor_id).rating == 0
     assert library.get(doomed_id).id == doomed_id
-    with pytest.raises(KeyError, match="99"):
-        library.discard(99, merge_into=doomed_id)
+
+
+def test_refused_merge_leaves_the_survivor_untouched(
+    library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    times = iter([100.0, 300.0])
+    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    survivor_id = library.insert_record(
+        PATCH, kind="patch", rating=3, tags="keep-tags"
+    )
+    survivor = library.get(survivor_id)
+
+    with pytest.raises(ValueError, match="99"):
+        library.discard(99, merge_into=survivor_id)
+
+    assert library.get(survivor_id) == survivor
+    assert library.count() == 1

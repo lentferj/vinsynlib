@@ -85,6 +85,15 @@ device flows stay project-side, where the manufacturer put them.
   compiler's own reason rather than quietly filtering nothing. (From the
   nanosyned adoption.)
 
+- **`SyxLibrary.discard` keeps its merge promise (`syxdb.py`).**
+  With `merge_into=` given, a missing doomed id was a `KeyError` while a
+  missing survivor was the documented `ValueError` — the docstring says
+  both ids must exist and differ, and a refused merge deletes nothing, so
+  either id missing is now the same `ValueError` naming the id. A plain
+  `discard` of a missing id stays a `KeyError`: there the caller asked to
+  delete one specific row. Nanosyned kept a pre-check shim only for this.
+  (From the nanosyned adoption.)
+
 - **The browser screen, with the device left outside (`ui/library.py`).**
   `LibraryScreen` is the flow all three wrote: the shared columns, the
   `f * t n / V v s I c D i l w E esc` keys, import and dedupe chains, send,
