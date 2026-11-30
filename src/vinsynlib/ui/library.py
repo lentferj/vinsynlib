@@ -40,6 +40,7 @@ import contextlib
 import inspect
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -1396,11 +1397,15 @@ class LibraryScreen(ModalScreen[None]):
         re-enters at that same hit without a decision -- the question is
         asked again, never read as a discard. A store that refuses a
         lookup or an insert ends the run with a refused status naming the
-        row and the error: an exception escaping a message callback would
-        tear down the application, while the rows already accepted are
-        worth keeping. A dry walk uses the same policy engine and lookup
-        but never inserts or opens a dialog, so a CLI can report the same
-        counts before committing to the run.
+        row and the error, whatever layer refused: a codec-level refusal
+        (``KeyError``, ``ValueError``, ``RuntimeError``) and a
+        storage-level one (``sqlite3.Error`` -- a full disk, a failed WAL
+        write, a locked database) are rendered the same way. An exception
+        escaping a message callback would tear down the application,
+        while the rows already accepted are worth keeping. A dry walk
+        uses the same policy engine and lookup but never inserts or
+        opens a dialog, so a CLI can report the same counts before
+        committing to the run.
 
         ``verb`` and ``tail`` let a device capture report "captured k,
         skipped m from <label>" without a second walk: the rows carry their
@@ -1484,7 +1489,12 @@ class LibraryScreen(ModalScreen[None]):
                     tags=row.tags,
                     note=row.note,
                 )
-            except (KeyError, ValueError, RuntimeError) as exc:
+            except (
+                KeyError,
+                ValueError,
+                RuntimeError,
+                sqlite3.Error,
+            ) as exc:
                 error_stop(index, row, exc)
                 return False
             run.record_insert(record_id)
@@ -1550,7 +1560,12 @@ class LibraryScreen(ModalScreen[None]):
                                 row.record, row.kind
                             )
                         )
-                    except (KeyError, ValueError, RuntimeError) as exc:
+                    except (
+                        KeyError,
+                        ValueError,
+                        RuntimeError,
+                        sqlite3.Error,
+                    ) as exc:
                         error_stop(index, row, exc)
                         return
                     decision = apply_policy(matches, policy)

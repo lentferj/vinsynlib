@@ -280,6 +280,18 @@ device flows stay project-side, where the manufacturer put them.
   fate. The three answers — insert, discard, no-decision — are stated
   on the prompt helper's contract. (From the review.)
 
+- **An SQLite-level refusal during the import walk ends the run
+  honestly (`ui/library.py`).** The import walk caught only the
+  codec-level refusal families, so an `sqlite3.OperationalError` from
+  the store's own insert or lookup — a full disk, a failed WAL write, a
+  locked database — escaped the walk and tore the application down,
+  breaking the walk's own promise that a refusing store ends with a
+  refused status. Both sites now catch `sqlite3.Error` beside the codec
+  families: the run finishes the same way, naming the row and the
+  storage error, with the rows already inserted kept in place and no
+  keep-or-revert question offered (the store said no; the ledger is
+  stated, not renegotiated). (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

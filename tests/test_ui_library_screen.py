@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, ClassVar, cast
 
 import pytest
@@ -1247,6 +1248,90 @@ class FailingCodec(ImportCodec):
 GOOD = SourceRow("Good", b"AB\x01\x02\x03\x00", "patch", slot=1)
 MARKER = SourceRow("Marker", b"XY\x01\x02\x03\x00", "patch", slot=2)
 LATER = SourceRow("Later", b"CD\x01\x02\x03\x00", "patch", slot=3)
+
+
+class LockedAfterOneStore(SyxLibrary):
+    """A store whose SQLite layer fails after its first insert.
+
+    A disk that fills or a WAL write that fails mid-walk is not
+    record-shaped: the walk has already stored rows when the next
+    statement raises. The first insert lands, everything after it is
+    refused with ``sqlite3.OperationalError`` -- a storage-level
+    refusal, not a codec one.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._failed = False
+
+    def insert_record(self, *args: Any, **kwargs: Any) -> int:
+        if self._failed:
+            raise sqlite3.OperationalError("database is locked")
+        record_id = super().insert_record(*args, **kwargs)
+        self._failed = True
+        return record_id
+
+
+class LockedLookupStore(SyxLibrary):
+    """A store whose SQLite layer refuses every duplicate lookup."""
+
+    def find_matches(self, *args: Any, **kwargs: Any) -> list[Any]:
+        raise sqlite3.OperationalError("database is locked")
+
+
+async def test_an_sqlite_insert_refusal_ends_the_run_honestly() -> None:
+    store = LockedAfterOneStore(":memory:", codec=ImportCodec())
+    screen = LibraryScreen(store, import_source=lambda: [GOOD, MARKER, LATER])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)  # bypass: no lookup, insert straight away
+        # The screen is up, not a keep-or-revert dialog: a storage refusal
+        # finishes the run and keeps what landed, like a codec refusal.
+        assert pilot.app.screen is screen
+        assert store.count() == 1  # the row inserted before the failure stayed
+        assert screen.chain_live is False
+        assert screen._import_token is None
+        assert (
+            "import stopped at row 2 'Marker': database is locked"
+            in app.last_status
+        )
+        assert "kept 1 row(s)" in app.last_status
+        assert app.last_status_refused is True
+        # The app is still responsive after the refused run.
+        await pilot.press("v")
+        await pilot.pause()
+        assert app.last_status == "view: favourites only"
+    store.close()
+
+
+async def test_an_sqlite_lookup_refusal_ends_the_run_honestly() -> None:
+    store = LockedLookupStore(":memory:", codec=ImportCodec())
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)  # per-hit: the lookup runs first
+        assert pilot.app.screen is screen
+        assert store.count() == 0  # nothing had been inserted to keep
+        assert screen.chain_live is False
+        assert screen._import_token is None
+        assert (
+            "import stopped at row 1 'Full': database is locked"
+            in app.last_status
+        )
+        assert app.last_status_refused is True
+        # The app is still responsive after the refused run.
+        await pilot.press("v")
+        await pilot.pause()
+        assert app.last_status == "view: favourites only"
+    store.close()
 
 
 async def test_a_store_refusal_stops_the_run_without_crashing() -> None:
