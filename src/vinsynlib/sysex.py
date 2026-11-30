@@ -9,6 +9,10 @@
 #   Copyright (C) 2026  kwsed contributors
 #   Copyright (C) 2026  emorphed contributors
 #
+# The listed-dialect scan discipline follows nano/sqs.py (nanosyned
+# contributors), GPL-2.0-or-later:
+#   Copyright (C) 2026  nanosyned contributors
+#
 # vinsynlib is free software: you can redistribute it and/or modify it under
 # the terms of the GNU General Public License as published by the Free
 # Software Foundation, either version 2 of the License, or (at your option)
@@ -23,50 +27,90 @@
 
 p2ked's TODO 36 and kwsed's TODO 22 ask for the same thing: decode a MidiQuest
 file once, for the whole family, instead of once per instrument. The part
-they agree on is the container -- an IFF ``LIST`` of ``FORM ... BANK``
-records whose ``BODY`` chunks may carry a SysEx stream -- and the splitting
-of that stream into ``F0``…``F7`` messages. The part they cannot agree on is
-what a message *means*: a Korg patch, an Ensoniq nibble-packed sound and an
-E-mu preset share no layout, no length and no checksum. So this module stops
-at the frame boundary and hands the bytes back.
+the family agrees on is the container -- an IFF ``LIST`` whose ``FORM``
+records carry the payload -- and the splitting of that payload into
+``F0``…``F7`` messages. The part it cannot agree on is both what a message
+*means* (a Korg patch, an Alesis program and an E-mu preset share no layout,
+no length and no checksum) and, it turns out, how the container itself is
+written. So this module recognizes the two shapes the family actually
+produces, reads each by its own writer's rules, and stops at the frame
+boundary, handing the bytes back.
+
+**Two dialects, honestly named.**
+
+*The banked dialect* (kwsed's writer) is a ``LIST`` of ``FORM`` records
+carrying the type word ``BANK``. Its chunk sizes can be trusted, so they are
+walked; a size that runs past its container is a broken file and raises
+``ValueError``. A dangling ``F0`` is never dropped: it comes back as a frame
+with a verdict, because the good messages around it are the evidence of a
+cut-short transfer and the bytes are the caller's to judge
+(:func:`split_frames`).
+
+*The listed dialect* (nanosyned's writer) is a ``LIST`` of plain ``FORM``
+chunks -- no type word -- whose bodies hold loosely concatenated SysEx. Its
+sizes drift: a real file's first ``FORM`` claims a size that ends 44 bytes
+before the next one begins, so a walker that trusts them steps into the
+middle of the next bank. Sizes are therefore *not* trusted: frames are found
+by scanning, and the ``FORM`` signatures outside complete frames are the
+bank boundaries. Its dangling-``F0`` policy differs with its writer's: a
+header with no terminator before the next header is dropped and scanning
+resumes at that next header, so one dangling header cannot drag the
+following message into a corrupt superframe; the dropped bytes are counted
+in :attr:`SqsFile.dropped` (:func:`split_frames_resync`). Neither policy is
+the right one -- each is the one its dialect's writer ships, the dialect is
+detected before either is applied, and which discipline produced a file is
+recorded on :attr:`SqsFile.dialect`.
 
 **Only structure is judged here.** A frame with an ``F7`` is whole; one
-without is truncated; ``F0 F7`` is empty. Whether the bytes inside are a
-valid message for a particular unit is a question for that unit's codec.
-That is why there are no manufacturer IDs, model IDs or checksum tables in
-this module, and why a bad frame is returned with a verdict rather than
-dropped: the only integrity check a caller might be able to make must not
-be lost before it sees the bytes.
+without is truncated or dropped, per dialect; ``F0 F7`` is empty. Whether
+the bytes inside are a valid message for a particular unit is a question for
+that unit's codec. That is why there are no manufacturer IDs, model IDs or
+checksum tables in this module, and why a bad frame is returned with a
+verdict (or its loss is counted) rather than quietly reinterpreted: the only
+integrity check a caller might be able to make must not be lost before it
+sees the bytes.
 
-**Native bodies are refused, not guessed at.** A ``.sqs`` body may hold
-MidiQuest's own record layout instead of SysEx; kwsed declines those because
-reinterpreting them as an instrument's messages would silently produce
-wrong sounds. A file with no extractable stream raises
-:class:`SqsUnsupported`; a native body sitting *beside* a SysEx body is
-merely skipped and counted.
+**Native bodies are refused, not guessed at** -- in the banked dialect. A
+``.sqs`` body may hold MidiQuest's own record layout instead of SysEx;
+kwsed declines those because reinterpreting them as an instrument's messages
+would silently produce wrong sounds. A banked file with no extractable
+stream raises :class:`SqsUnsupported`; a native body sitting *beside* a
+SysEx body is merely skipped and counted. The listed dialect has no
+native-body concept to refuse: its scan knows frames and junk, not body
+layouts, so a container holding nothing frame-shaped simply reads as empty.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import bisect
+from dataclasses import dataclass, field
 from os import PathLike
 
 __all__ = [
+    "DIALECT_BANKED",
+    "DIALECT_LISTED",
     "EMPTY_FRAME",
     "UNTERMINATED_FRAME",
     "Frame",
     "SplitResult",
     "SqsFile",
     "SqsUnsupported",
+    "is_sqs",
     "read_sqs",
     "read_sqs_bytes",
     "split_frames",
+    "split_frames_resync",
 ]
 
 #: Structural verdicts carried on :class:`Frame`, never raised at the caller.
 UNTERMINATED_FRAME = "unterminated frame: F0 with no following F7"
 EMPTY_FRAME = "empty frame: F0 F7 with no payload"
 
+#: The dialect names recorded on :attr:`SqsFile.dialect`.
+DIALECT_BANKED = "banked"
+DIALECT_LISTED = "listed"
+
+_MAGIC = b"LIST"
 _LIST_HEADER = 8  # "LIST" plus its four-byte size
 _FORM_HEADER = 12  # "FORM", size and type, before the first chunk
 _CHUNK_HEADER = 8  # four-byte chunk id plus its four-byte size
@@ -79,25 +123,54 @@ _PRINTABLE_HIGH = 127
 class SqsUnsupported(ValueError):
     """A ``.sqs`` file with no stream this family can hand to a codec.
 
-    Raised when every ``BODY`` is MidiQuest-native data. That data has a
-    layout of MidiQuest's own; treating it as an instrument's SysEx would
-    manufacture sounds that were never in the file, so the file is refused
-    instead.
+    Raised only for the banked dialect's refusal: every ``BODY`` held
+    MidiQuest-native data. That data has a layout of MidiQuest's own;
+    treating it as an instrument's SysEx would manufacture sounds that were
+    never in the file, so the file is refused instead. A listed-dialect
+    container never raises it -- its scan has no native-body concept, and a
+    container with nothing frame-shaped reads as empty.
     """
 
 
 @dataclass(frozen=True)
 class SqsFile:
-    """The SysEx stream a ``.sqs`` file carried, in file order.
+    """What a ``.sqs`` container held, in file order.
 
-    ``native_bodies`` counts bodies skipped for lacking a stream. They are
-    counted rather than silently discarded, the same way emorphed counts
-    foreign messages: a caller reporting what a file held should be able to
-    say that something was left on the table.
+    ``dialect`` names the scan discipline that read the file --
+    :data:`DIALECT_BANKED` or :data:`DIALECT_LISTED` -- because the two
+    disagree on what to trust and what to drop, and a caller pairing this
+    file with an instrument's filter should know which rules produced it.
+
+    ``banks`` is one payload per ``FORM``, in file order; empty banks are
+    kept as ``b""``, because a bank that carried nothing still happened and
+    a caller aligning payloads to bank numbers must not watch the later
+    banks slide up into the gap. In the banked dialect a bank is the
+    concatenation of that FORM's extractable ``BODY`` streams. In the listed
+    dialect it is the concatenation of the complete frames assigned to that
+    FORM's boundary -- the container's own bank model, with no
+    manufacturer's filter applied: a foreign message is still a frame, and
+    filtering it out is the caller's question. A listed-dialect message that
+    precedes every ``FORM`` belongs to no bank (the container's bank model
+    has no slot for it); it stays in ``stream`` so nothing is lost, but in
+    no bank. ``stream`` is therefore everything the container carried, in
+    file order, and equals the banks joined only when every message had a
+    bank to join.
+
+    ``native_bodies`` counts banked-dialect bodies skipped for carrying
+    MidiQuest-native data rather than a stream; the listed dialect has no
+    native-body concept and always reports 0. They are counted rather than
+    silently discarded, the same way emorphed counts foreign messages: a
+    caller reporting what a file held should be able to say that something
+    was left on the table. ``dropped`` counts the listed dialect's dangling
+    headers -- bytes abandoned mid-frame when the scan resynced at the next
+    ``F0``; the banked dialect drops nothing and reports 0.
     """
 
     stream: bytes
     native_bodies: int = 0
+    banks: list[bytes] = field(default_factory=list)
+    dialect: str = DIALECT_BANKED
+    dropped: int = 0
 
 
 @dataclass(frozen=True)
@@ -122,6 +195,54 @@ class SplitResult:
     skipped: int
 
 
+def _scan(
+    data: bytes, *, drop_dangling: bool
+) -> tuple[list[tuple[int, int, str]], int]:
+    """Scan for ``F0``…``F7`` frames under one of the two disciplines.
+
+    Returns ``(start, end, verdict)`` spans and the count of bytes dropped
+    as dangling headers. With ``drop_dangling`` off -- the banked
+    discipline -- a trailing ``F0`` is reported to the end of the buffer
+    with the unterminated verdict. With it on -- the listed discipline -- a
+    header with no terminator before the next header (or at all) is
+    dropped: no span is returned for it and its bytes are counted as
+    dropped, so scanning resumes at the next ``F0`` instead of merging the
+    two into one corrupt superframe.
+    """
+    found: list[tuple[int, int, str]] = []
+    dropped = 0
+    cursor = 0
+    while cursor < len(data):
+        start = data.find(b"\xf0", cursor)
+        if start < 0:
+            break
+        end = data.find(b"\xf7", start + 1)
+        if end < 0:
+            if not drop_dangling:
+                found.append((start, len(data), UNTERMINATED_FRAME))
+            else:
+                dropped += len(data) - start
+            break
+        following = data.find(b"\xf0", start + 1)
+        if drop_dangling and following != -1 and following < end:
+            # The listed dialect's writer never repairs a message: a header
+            # with no terminator before the next header never happened.
+            dropped += following - start
+            cursor = following
+            continue
+        verdict = EMPTY_FRAME if end - start == 1 else ""
+        found.append((start, end + 1, verdict))
+        cursor = end + 1
+    return found, dropped
+
+
+def _split(data: bytes, *, drop_dangling: bool) -> SplitResult:
+    found, _ = _scan(data, drop_dangling=drop_dangling)
+    frames = [Frame(data[start:end], verdict) for start, end, verdict in found]
+    skipped = len(data) - sum(end - start for start, end, _ in found)
+    return SplitResult(frames, skipped)
+
+
 def split_frames(data: bytes) -> SplitResult:
     """Cut a byte stream at frame boundaries, counting everything else.
 
@@ -129,41 +250,52 @@ def split_frames(data: bytes) -> SplitResult:
     ``F7`` are skipped and counted. A trailing ``F0`` with no ``F7`` is
     reported as a truncated frame, not discarded: the messages before it
     are still good, and the tail is the evidence of a cut-short transfer.
+    This is the banked dialect's discipline; the listed dialect's, which
+    drops a dangling header and resyncs instead, is
+    :func:`split_frames_resync`.
     """
-    frames: list[Frame] = []
-    skipped = 0
-    cursor = 0
-    while cursor < len(data):
-        start = data.find(b"\xf0", cursor)
-        if start < 0:
-            skipped += len(data) - cursor
-            break
-        skipped += start - cursor
-        end = data.find(b"\xf7", start + 1)
-        if end < 0:
-            frames.append(Frame(data[start:], UNTERMINATED_FRAME))
-            break
-        message = data[start : end + 1]
-        verdict = EMPTY_FRAME if len(message) == len(b"\xf0\xf7") else ""
-        frames.append(Frame(message, verdict))
-        cursor = end + 1
-    return SplitResult(frames, skipped)
+    return _split(data, drop_dangling=False)
 
 
-def _find_forms(data: bytes) -> list[int]:
+def split_frames_resync(data: bytes) -> SplitResult:
+    """Cut a byte stream at frame boundaries the listed dialect's way.
+
+    The listed dialect's writer never invents a message to fill a gap: a
+    header with no terminator before the next header is dropped and
+    scanning resumes at that next header, so one dangling header cannot
+    drag the message after it into a corrupt superframe. A trailing header
+    with no terminator after it is dropped the same way. The dropped bytes
+    and the junk between frames are both counted in ``skipped``. The
+    banked dialect's discipline, which returns the remains with a verdict
+    instead, is :func:`split_frames`.
+    """
+    return _split(data, drop_dangling=True)
+
+
+def _form_signatures(data: bytes) -> list[int]:
+    """Every ``FORM`` byte signature in the buffer.
+
+    The signature is ASCII and can occur inside 7-bit packed data, so a
+    signature alone is a candidate -- the callers decide which ones count.
+    """
     offsets: list[int] = []
     pos = 0
     while True:
         index = data.find(b"FORM", pos)
         if index < 0:
-            break
-        if (
-            index + _FORM_HEADER <= len(data)
-            and data[index + 8 : index + 12] == b"BANK"
-        ):
-            offsets.append(index)
+            return offsets
+        offsets.append(index)
         pos = index + 4
-    return offsets
+
+
+def _banked_forms(data: bytes, signatures: list[int]) -> list[int]:
+    """The signatures heading a banked ``FORM``: type word ``BANK``."""
+    return [
+        index
+        for index in signatures
+        if index + _FORM_HEADER <= len(data)
+        and data[index + 8 : index + _FORM_HEADER] == b"BANK"
+    ]
 
 
 def _body_chunks(data: bytes, form_offset: int, bound: int) -> list[bytes]:
@@ -205,41 +337,129 @@ def _extract_stream(body: bytes) -> bytes:
     return b""
 
 
-def read_sqs_bytes(data: bytes) -> SqsFile:
-    """Extract the SysEx stream from an in-memory ``.sqs`` file.
-
-    The IFF fences are checked here: an empty file, a missing ``LIST``, a
-    truncated ``LIST`` or no ``FORM ... BANK`` is a broken container, not a
-    native body, and raises :class:`ValueError`.
-    """
-    if not data:
-        raise ValueError("empty .sqs file")
-    if len(data) < _FORM_HEADER or data[:4] != b"LIST":
-        raise ValueError("not a valid .sqs file: missing LIST container")
+def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
+    """The banked dialect: ``FORM ... BANK``, sizes trusted."""
     list_size = int.from_bytes(data[4:_LIST_HEADER], "big")
     if list_size < _LIST_TYPE_SIZE or _LIST_HEADER + list_size > len(data):
         raise ValueError("truncated LIST container in .sqs file")
 
-    forms = _find_forms(data)
+    forms = _banked_forms(data, signatures)
     if not forms:
         raise ValueError("no FORM ... BANK records found in .sqs file")
 
     pieces: list[bytes] = []
     native = 0
+    banks: list[bytes] = []
     for index, form_offset in enumerate(forms):
         bound = forms[index + 1] if index + 1 < len(forms) else len(data)
+        carried: list[bytes] = []
         for body in _body_chunks(data, form_offset, bound):
             stream = _extract_stream(body)
             if stream:
                 pieces.append(stream)
-            else:
+                carried.append(stream)
+            elif body:
                 native += 1
-    if not pieces:
+            # An empty BODY is an empty bank, not a native body: a bank
+            # that carries nothing still happened, and a container of
+            # empty banks is empty rather than refused.
+        banks.append(b"".join(carried))
+    if not pieces and native:
         raise SqsUnsupported(
             "no extractable SysEx in .sqs file: it holds MidiQuest-native "
             "data, which this family cannot decode"
         )
-    return SqsFile(b"".join(pieces), native)
+    return SqsFile(b"".join(pieces), native, banks, DIALECT_BANKED)
+
+
+def _read_listed(data: bytes, signatures: list[int]) -> SqsFile:
+    """The listed dialect: a ``LIST`` of ``FORM`` chunks, sizes not trusted.
+
+    The scan is the authority here, not the walk: frames come from
+    :func:`split_frames_resync` over the whole buffer, and a ``FORM``
+    signature becomes a bank boundary only where it falls outside a
+    complete frame's span -- the signature is ASCII and can occur inside
+    7-bit packed data. Each frame joins the bank of the last boundary
+    before it; the container's bank model has no slot for a message that
+    precedes every boundary, so it stays in ``stream`` alone.
+    """
+    found, dropped = _scan(data, drop_dangling=True)
+    spans = [
+        (start, end)
+        for start, end, verdict in found
+        if verdict != UNTERMINATED_FRAME
+    ]
+    boundaries = [
+        pos
+        for pos in signatures
+        if not any(start <= pos < end for start, end in spans)
+    ]
+    banks: list[bytearray] = [bytearray() for _ in boundaries]
+    pieces: list[bytes] = []
+    for start, end in spans:
+        pieces.append(data[start:end])
+        index = bisect.bisect_right(boundaries, start) - 1
+        if 0 <= index < len(banks):
+            banks[index].extend(data[start:end])
+    listed_banks = [bytes(bank) for bank in banks]
+    return SqsFile(b"".join(pieces), 0, listed_banks, DIALECT_LISTED, dropped)
+
+
+def is_sqs(source: bytes | str | PathLike[str]) -> bool:
+    """Whether ``source`` looks like a MidiQuest container, not a plain stream.
+
+    A plain ``.syx`` starts with ``F0``, a container with ``LIST``, so the
+    two cannot be confused and four bytes decide. The check is deliberately
+    cheap and deliberately shallow -- a container whose bodies hold
+    MidiQuest-native data is still a container, and still ``True`` -- so
+    branch selection never depends on what the bodies turn out to hold. A
+    path is read four bytes at a time for the same reason :func:`read_sqs`
+    takes one: a caller sniffs before it commits to reading. A missing file
+    is a missing file: ``OSError`` reaches the caller.
+    """
+    if isinstance(source, (str, PathLike)):
+        with open(source, "rb") as handle:
+            return handle.read(len(_MAGIC)) == _MAGIC
+    return source.startswith(_MAGIC)
+
+
+def read_sqs_bytes(data: bytes) -> SqsFile:
+    """Extract the SysEx a ``.sqs`` file carried, in file order.
+
+    The IFF fences are checked first: an empty file or a missing ``LIST``
+    is a broken container, not a native body, and raises ``ValueError``.
+    The dialect is then detected from the ``FORM`` records themselves and
+    each dialect is read by its own writer's rules (see the module
+    docstring): the banked dialect walks the sizes it can trust and refuses
+    a chunk that overruns its bound; the listed dialect scans past the
+    sizes it cannot trust and drops a dangling header where its writer
+    would. Both dialects read a container with no frames as an empty
+    :class:`SqsFile`; :class:`SqsUnsupported` is raised only by the banked
+    dialect's MidiQuest-native refusal.
+
+    A ``LIST`` with no ``FORM`` signature at all is decided by its type
+    word, the only byte that distinguishes the two writers' empty
+    containers: the banked writer stamps ``SQS `` and calls a FORM-less
+    ``LIST`` broken, the listed writer stamps a blank type word and reads
+    the same shape as a container with no banks.
+    """
+    if not data:
+        raise ValueError("empty .sqs file")
+    if len(data) < _LIST_HEADER or data[:4] != _MAGIC:
+        raise ValueError("not a valid .sqs file: missing LIST container")
+
+    signatures = _form_signatures(data)
+    if any(
+        index + _FORM_HEADER <= len(data)
+        and data[index + 8 : index + _FORM_HEADER] == b"BANK"
+        for index in signatures
+    ):
+        return _read_banked(data, signatures)
+    if signatures:
+        return _read_listed(data, signatures)
+    if data[8 : _LIST_HEADER + _LIST_TYPE_SIZE].strip():
+        return _read_banked(data, signatures)
+    return _read_listed(data, signatures)
 
 
 def read_sqs(path: str | PathLike[str]) -> SqsFile:

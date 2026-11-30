@@ -129,6 +129,20 @@ device flows stay project-side, where the manufacturer put them.
   knowledge lives here. The frames go back to the caller, because what a
   message means is the project's question.
 
+- **The `.sqs` reader speaks both dialects (`sysex.py`).** The family
+  writes two containers: the banked one (FORM ... BANK, sizes trusted, a
+  dangling frame returned with a verdict) and nanosyned's listed one (a
+  LIST of plain FORM chunks, sizes that drift and are therefore never
+  walked, a dangling header dropped for a resync at the next header). The
+  dialect is detected from the FORM records themselves and each is read by
+  its own writer's rules, named on `SqsFile.dialect`; `SqsFile.banks` gives
+  one payload per FORM with empty banks kept, `SqsFile.dropped` counts the
+  listed dialect's abandoned headers, `is_sqs` is the cheap four-byte sniff
+  (true even for native-body files), and a container with no frames reads
+  as empty in both dialects -- `SqsUnsupported` stays only the
+  MidiQuest-native refusal. No manufacturer knowledge came with any of it:
+  the frames still go back to the caller. (From the nanosyned adoption.)
+
 - **The capture seam carries annotations, failures and refusals
   (`ui/library.py`).** `CaptureSource.items()` now returns frozen
   `CaptureItem`s whose `favourite`/`rating`/`tags`/`note` the screen
