@@ -468,6 +468,36 @@ def release_parts_drift(entry_path: str) -> list[str]:
 # so a project can run them in a test without a database or a device.
 
 
+def _representative_masks(
+    codec: syxdb.RecordCodec, kind: str
+) -> tuple[syxdb.Mask, syxdb.Mask | None] | None:
+    """The masks for one all-zero record of the kind's declared width.
+
+    The digest machinery never asks the kind-only spellings -- it asks
+    :meth:`~syxdb.RecordCodec.sound_mask_for` and
+    :meth:`~syxdb.RecordCodec.extra_mask_for` -- so the checks do too: a
+    record-dependent codec (nanosyned's routing and remap bits move with
+    each record's mode bytes) honestly refuses the kind-only question,
+    and the zero record is the one representative every codec answers
+    without a device, the same one ``fx_bytes`` is probed with. ``None``
+    says the codec cannot answer even for a record -- it raised
+    ``NotImplementedError``, or the kind declares no width to build one
+    from, which the width check already reports -- and the caller skips
+    the mask invariants rather than guessing, because a mask the codec
+    will not derive is not one a check can judge.
+    """
+    spec = codec.kinds[kind]
+    if spec.record_bytes <= 0:
+        return None
+    record = bytes(spec.record_bytes)
+    try:
+        sound = codec.sound_mask_for(record, kind)
+        extra = codec.extra_mask_for(record, kind)
+    except NotImplementedError:
+        return None
+    return sound, extra
+
+
 def codec_masks_disjoint(codec: syxdb.RecordCodec, kind: str) -> list[str]:
     """The sound and extra masks must not clear the same bit.
 
@@ -475,11 +505,23 @@ def codec_masks_disjoint(codec: syxdb.RecordCodec, kind: str) -> list[str]:
     mask and then the extra one. A bit named in both is zeroed twice, which
     is the mark of two tables disagreeing rather than a deliberate looser
     key, and makes the two digests agree by accident.
+
+    The masks are read the way the digests read them -- record-aware, for
+    one all-zero record of the kind's width -- so a record-dependent codec
+    is checked against a real answer, not a kind-only refusal. That answer
+    is a spot check, not the whole story: a mask that moves with mode bits
+    can only be fully judged against real records, which is the project's
+    own golden-digest work. A codec that refuses to answer even for a
+    record, or a kind too narrow to hold one, leaves this invariant
+    unchecked here -- skipped, not passed, and the module's callers see
+    no problem for it.
     """
-    extra = codec.extra_mask(kind)
+    masks = _representative_masks(codec, kind)
+    if masks is None:
+        return []
+    sound, extra = masks
     if extra is None:
         return []
-    sound = codec.sound_mask(kind)
     if not sound.overlaps(extra):
         return []
     shared = ", ".join(
@@ -499,6 +541,17 @@ def check_codec(codec: syxdb.RecordCodec) -> list[str]:
     leave the library useless: a width that admits no record, a sound mask
     that clears nothing (making every record a duplicate), an FX tier with
     no bytes to compare, and two masks that answer the same question.
+
+    The masks are asked the way the digests ask them -- record-aware, for
+    one all-zero record of the kind's width -- so a record-dependent codec
+    is checked against a real answer instead of tripping over its honest
+    refusal of the kind-only forms. For such a codec the zero record is a
+    spot check: its static ranges make the empty-mask question meaningful,
+    but a mask that moves with mode bits is only fully judged against real
+    records, which is the project's golden-digest work. A codec that will
+    not answer even for a record skips the mask invariants -- reported as
+    no problem here, because a skipped invariant is not a passing one for
+    the caller to act on and there is nothing to fix in the codec.
     """
     problems: list[str] = []
     for kind, spec in codec.kinds.items():
@@ -507,7 +560,8 @@ def check_codec(codec: syxdb.RecordCodec) -> list[str]:
                 f"{kind}: record_bytes is {spec.record_bytes}; a kind must "
                 "declare a positive width"
             )
-        if codec.sound_mask(kind).is_empty():
+        masks = _representative_masks(codec, kind)
+        if masks is not None and masks[0].is_empty():
             problems.append(
                 f"{kind}: the sound mask clears no bits; every record of "
                 "this kind would be a duplicate"

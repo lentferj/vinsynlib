@@ -170,6 +170,29 @@ device flows stay project-side, where the manufacturer put them.
   "nothing to import". The synchronous shape is unchanged. (From the
   nanosyned adoption.)
 
+- **The binding checks read the merge Textual runs (`conformance.py`).**
+  `_bindings_of` walked a class's own `BINDINGS` attribute, but a screen
+  is run on `DOMNode._merge_bindings`, which merges `BINDINGS` across the
+  whole MRO — subclass wins per key, `_inherit_bindings = False` cuts the
+  inherited keys off below it. A consumer screen that added a key the
+  documented way therefore reported every inherited key as unbound and
+  every library action as bound to nothing. `_bindings_of` now does
+  DOMNode's walk (without importing Textual: a class that never declared
+  the flag inherits `True`, and the checks keep working on plain fakes),
+  so `check_bindings` and `check_library_screen` read what the app's own
+  Pilot tests drive. (From the nanosyned adoption.)
+
+- **The codec checks speak to record-dependent codecs (`devchecks.py`).**
+  `check_codec` and `codec_masks_disjoint` asked the kind-only
+  `sound_mask(kind)` / `extra_mask(kind)`, which a codec whose masks move
+  with the record honestly refuses — so the honest codec could not be
+  checked at all. Both now ask the record-aware `sound_mask_for` /
+  `extra_mask_for` for one all-zero record of the kind's declared width,
+  the same representative `fx_bytes` is probed with: a spot check, not
+  the whole story a project's golden digests give, and a codec that will
+  not answer even for a record skips the mask invariants rather than
+  being guessed at. (From the nanosyned adoption.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

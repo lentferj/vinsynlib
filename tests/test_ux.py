@@ -294,7 +294,10 @@ def test_a_conforming_tool_reports_nothing() -> None:
 
 
 def test_a_renamed_key_is_reported_with_both_names() -> None:
+    # _inherit_bindings = False is what makes the rename real: without it
+    # the merge Textual runs hands `f` back from _App and nothing is wrong.
     class Renamed(_App):
+        _inherit_bindings = False
         BINDINGS = [b for b in _App.BINDINGS if b.key != "f"] + [
             _Binding("a", "toggle_favorite")
         ]
@@ -308,7 +311,10 @@ def test_a_renamed_key_is_reported_with_both_names() -> None:
 
 
 def test_a_missing_key_is_reported_as_the_action_it_should_have() -> None:
+    # As in the rename test above: only a cut of the inherited bindings
+    # makes a missing key a fact about the runtime rather than the list.
     class Missing(_App):
+        _inherit_bindings = False
         BINDINGS = [b for b in _App.BINDINGS if b.key != "n"]
 
     problems = conformance.check_bindings(Missing)

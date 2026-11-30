@@ -66,6 +66,48 @@ class NoExtraCodec(GoodCodec):
         return None
 
 
+class RecordDependentCodec(GoodCodec):
+    """The nanosyned shape: the kind-only forms are honestly refused.
+
+    The masks move with each record's mode bytes, so there is no kind-wide
+    answer to give; the digest machinery asks the record-aware spellings,
+    and so the checks must too.
+    """
+
+    def sound_mask(self, kind: str) -> Mask:
+        raise NotImplementedError(
+            "the sound mask is record-dependent; ask sound_mask_for"
+        )
+
+    def sound_mask_for(self, record: bytes, kind: str) -> Mask:
+        return Mask((0, 16))
+
+    def extra_mask(self, kind: str) -> Mask | None:
+        raise NotImplementedError(
+            "the extra mask is record-dependent; ask extra_mask_for"
+        )
+
+    def extra_mask_for(self, record: bytes, kind: str) -> Mask | None:
+        return Mask((16, 8)) if kind == "patch" else Mask((24, 8))
+
+
+class RecordDependentOverlappingCodec(RecordDependentCodec):
+    """A sound table copied one bit too wide, visible only per record."""
+
+    def sound_mask_for(self, record: bytes, kind: str) -> Mask:
+        return Mask((0, 20))
+
+
+class FullyRefusingCodec(RecordDependentCodec):
+    """A codec that will not answer without a real record at all."""
+
+    def sound_mask_for(self, record: bytes, kind: str) -> Mask:
+        raise NotImplementedError("a mode this fake never derives")
+
+    def extra_mask_for(self, record: bytes, kind: str) -> Mask | None:
+        raise NotImplementedError("a mode this fake never derives")
+
+
 class EmptyFxCodec(GoodCodec):
     """An FX slice that exists but spans no bytes."""
 
@@ -124,6 +166,40 @@ def test_a_codec_without_an_extra_tier_has_no_overlap_to_report() -> None:
     assert devchecks.codec_masks_disjoint(codec, "patch") == []
 
 
+def test_a_record_dependent_codec_passes_without_its_kind_only_forms() -> None:
+    # The digests ask the record-aware forms, so the checks ask them too,
+    # for an all-zero record of the declared width. The kind-only refusal
+    # -- the honest answer of a codec whose masks move with the record --
+    # is not a problem; guessing one would be.
+    codec = RecordDependentCodec()
+    assert devchecks.check_codec(codec) == []
+    for kind in codec.kinds:
+        assert devchecks.codec_masks_disjoint(codec, kind) == []
+
+
+def test_an_overlap_only_visible_per_record_is_still_reported() -> None:
+    # The kind-only forms refuse on this codec, so only the record-aware
+    # probe can catch the too-wide sound table -- which is the point: a
+    # codec that cannot be checked through the kind-only spellings is not
+    # a codec the checks go blind on.
+    codec = RecordDependentOverlappingCodec()
+    problems = devchecks.codec_masks_disjoint(codec, "patch")
+    assert len(problems) == 1
+    assert "patch" in problems[0]
+    assert "overlap" in problems[0].lower()
+    assert "16" in problems[0]  # the bit both masks clear
+    assert any("overlap" in p.lower() for p in devchecks.check_codec(codec))
+
+
+def test_a_codec_that_refuses_even_a_record_skips_the_mask_checks() -> None:
+    # Documented skip, not a pass: with no record the codec will answer,
+    # no mask invariant is judgeable here, and the checks report nothing
+    # rather than guess. The width and FX checks still run.
+    codec = FullyRefusingCodec()
+    assert devchecks.check_codec(codec) == []
+    assert devchecks.codec_masks_disjoint(codec, "patch") == []
+
+
 def test_the_constant_matches_the_shared_screens_bindings() -> None:
     """A hand-written tuple is only safe while a test keeps it honest."""
     expected = tuple(
@@ -139,7 +215,12 @@ def test_the_shared_library_screen_passes_the_check() -> None:
 
 
 def test_dropping_a_library_key_is_reported() -> None:
-    class Dropped(LibraryScreen):
+    # Stopping the inheritance is what actually drops the key: a subclass
+    # that only filters its own BINDINGS still runs the parent's `f`, and
+    # the check reads the merge Textual runs, not the one attribute. The
+    # class keyword is Textual's own spelling of the cut -- a body
+    # assignment would be overwritten by DOMNode.__init_subclass__.
+    class Dropped(LibraryScreen, inherit_bindings=False):
         BINDINGS = [b for b in LibraryScreen.BINDINGS if b.key != "f"]
 
     problems = conformance.check_library_screen(Dropped)
@@ -148,6 +229,37 @@ def test_dropping_a_library_key_is_reported() -> None:
     )
     assert any(
         "toggle_favourite is not reachable from f" in p for p in problems
+    )
+
+
+def test_a_consumer_screen_adding_its_own_key_passes() -> None:
+    """The documented consumer shape: inherit the library's, add one.
+
+    A screen that declares its own ``BINDINGS`` with inheritance on --
+    Textual's add-a-key pattern -- still runs every library key, and its
+    key and action sit in neither the family's nor the library's tables,
+    so the check has nothing to say.
+    """
+
+    class Added(LibraryScreen):
+        BINDINGS = [Binding("M", "main_route", "Main route")]
+
+    assert conformance.check_library_screen(Added) == []
+
+
+def test_a_subclass_that_stops_inheriting_is_caught() -> None:
+    """Cut the inheritance and every library key is genuinely gone."""
+
+    class Cut(LibraryScreen, inherit_bindings=False):
+        BINDINGS = [Binding("M", "main_route", "Main route")]
+
+    problems = conformance.check_library_screen(Cut)
+    assert any(
+        "f is not bound" in p and "toggle_favourite" in p for p in problems
+    )
+    assert any(
+        "send is not reachable from i" in p and "nothing" in p
+        for p in problems
     )
 
 

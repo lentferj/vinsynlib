@@ -135,13 +135,32 @@ def check_flags(
 
 
 def _bindings_of(app: Any) -> dict[str, str]:
-    """``key -> action name`` for one App class."""
+    """``key -> action name`` as the runtime merge resolves them.
+
+    Textual does not read a screen's own ``BINDINGS`` alone:
+    ``DOMNode._merge_bindings`` walks the whole MRO, a subclass's entry
+    winning per key, and a class that sets ``_inherit_bindings = False``
+    cutting the inherited ones off below it. That walk is what runs when
+    a key is pressed, so it is what the checks read -- a consumer screen
+    that adds a key the documented way still runs every inherited one,
+    and reporting those unbound would be a false positive against the
+    app's own Pilot tests. The walk below is DOMNode's, minus the
+    ``issubclass(base, DOMNode)`` guard, which would cost an import of
+    Textual this module deliberately does not make: a class that never
+    declared ``_inherit_bindings`` inherits ``True``, a plain fake in a
+    test keeps working, and a plain mixin's bindings are judged like any
+    other.
+    """
+    klass = app if isinstance(app, type) else type(app)
     out: dict[str, str] = {}
-    for binding in getattr(app, "BINDINGS", []):
-        key = getattr(binding, "key", None)
-        action = getattr(binding, "action", None)
-        if key and isinstance(action, str):
-            out[key] = action
+    for base in reversed(klass.__mro__):
+        if not getattr(base, "_inherit_bindings", True):
+            out.clear()
+        for binding in base.__dict__.get("BINDINGS", []) or []:
+            key = getattr(binding, "key", None)
+            action = getattr(binding, "action", None)
+            if key and isinstance(action, str):
+                out[key] = action
     return out
 
 
