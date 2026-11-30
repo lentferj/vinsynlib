@@ -128,6 +128,31 @@ SCHEMA_VERSION = 1
 #: only that store ever wrote.
 _NANOSYNED_SCHEMA_VERSION = 3
 
+#: The schema number the other adopters stamped on their own v1 stores.
+#: It collides with this build's first release, so the number says only
+#: "an older file"; the columns say whose. Every adopter v1 wrote the
+#: shared record columns below and none of them wrote ``extra_digest``,
+#: which is the shared module's addition -- that absence, not the number,
+#: is what marks the shape as migratable.
+_ADOPTER_V1_SCHEMA_VERSION = 1
+
+#: The smallest column set every adopter v1 store carried. A superset is
+#: accepted on purpose: ensqsqed reserved an extra ``tier`` column, and a
+#: migration that demanded an exact set would refuse the very file it was
+#: written for. The set is the part all adopters agreed on, so it is also
+#: the part that says the file is theirs rather than a stranger's.
+_ADOPTER_V1_REQUIRED_COLUMNS = frozenset(
+    {
+        "kind",
+        "record",
+        "name",
+        "name_key",
+        "sound_digest",
+        "full_digest",
+        "active",
+    }
+)
+
 #: The family's star scale, shared by annotations and filters.
 MAX_RATING = 5
 
@@ -1083,13 +1108,22 @@ class SyxLibrary:
         never written one -- but the column is what confirms it.
 
         A file at nanosyned's 3 is migrated in one transaction
-        (:meth:`_migrate_nanosyned_v3`). Everything else this build did
-        not write is refused, including nanosyned's intermediate numbering
-        (1 and 2): those files' digest columns were computed before
-        routing left the sound mask, and recomputing them needs the
-        instrument's codec, which a migration has none of. Renaming the
-        shape would carry the old digests under the new name, so the
-        refusal stands.
+        (:meth:`_migrate_nanosyned_v3`). The other adopters' v1 stores
+        are migrated too (:meth:`_migrate_adopter_v1`), and *they* are
+        why the columns, not the number, are the reader: their v1 stamp
+        is this build's own 1, and only the missing ``extra_digest``
+        column says the file predates the shared module. Their digests
+        are the ones their own codec computed and the shared module asks
+        that same codec for, so the migration only adds the column the
+        file never had -- it has no codec to recompute anything with,
+        and does not need one.
+
+        Everything else this build did not write is refused, including
+        nanosyned's intermediate numbering (1 and 2): those files' digest
+        columns were computed before routing left the sound mask, and
+        recomputing them needs the instrument's codec, which a migration
+        has none of. Renaming the shape would carry the old digests under
+        the new name, so the refusal stands.
 
         The version can also say nothing at all. A fresh file is empty,
         so a zero stamp over a ``records`` table is not a fresh file --
@@ -1128,12 +1162,23 @@ class SyxLibrary:
                 f"{SCHEMA_VERSION}). Refusing to touch it rather than risk "
                 "dropping columns it has and this does not."
             )
+        if (
+            current == _ADOPTER_V1_SCHEMA_VERSION
+            and "extra_digest" not in columns
+            and "remap_digest" not in columns
+            and columns >= _ADOPTER_V1_REQUIRED_COLUMNS
+        ):
+            self._migrate_adopter_v1()
+            return
         if current:
             raise NotImplementedError(
                 f"{self.path} has schema {current}, which this build does "
                 f"not recognise as an older shape of its own (it writes "
-                f"{SCHEMA_VERSION}). Backfill migrations arrive with the "
-                "adopters; refusing to guess what the old file wrote."
+                f"{SCHEMA_VERSION}). The adopters' v1 shape is recognised "
+                "by its columns, not its number: a records table carrying "
+                "the shared record columns and no extra_digest is migrated; "
+                "this file's columns are not that shape, so it is refused "
+                "rather than guessed at."
             )
         if columns and "extra_digest" not in columns:
             # A versionless file over a table this build did not write.
@@ -1204,6 +1249,49 @@ class SyxLibrary:
                 "RENAME COLUMN remap_digest TO extra_digest"
             )
             self._db.execute("DROP INDEX IF EXISTS records_kind_remap")
+            self._db.execute(_CREATE_KIND_EXTRA)
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _migrate_adopter_v1(self) -> None:
+        """Add the one shared column an adopter v1 store never wrote.
+
+        The adopters -- ensqsqed today, x5ded later -- numbered their own
+        store 1 and wrote the shared record columns under that stamp. The
+        shared module then added a second, looser digest column,
+        ``extra_digest``, for the bits a unit rewrites itself. Their v1
+        files predate that column and have no remap tier at all, so the
+        migration is shape-only: add the column empty, build the index
+        the column exists for, and stamp the shared version. An empty
+        ``extra_digest`` is the honest value, not a placeholder -- it is
+        exactly what :func:`extra_digest` returns for a codec with no
+        extra mask, and the looser lookup is skipped for such a codec, so
+        no row is hidden by the empty key.
+
+        Every other column and every row is left alone, including
+        ensqsqed's reserved ``tier`` column: it was never written and is
+        not read, but dropping a column is a rewrite this migration has
+        no reason to make. The four indexes the adopters already spelled
+        with the shared names need no move; only ``records_kind_extra``
+        is new.
+
+        The digests are not recomputed. They are strings the store only
+        compares, the codec that produced them is project-side, and the
+        shared module asks that same codec for the same key -- so a
+        recompute would need the instrument and would have nothing to
+        change.
+
+        All of it is one transaction. ``ALTER TABLE`` and a ``PRAGMA`` are
+        DDL, for which sqlite3 opens no implicit transaction, so the
+        transaction is opened by hand: a failure after the ``ALTER``
+        leaves the file byte for byte as it was read, rather than half
+        migrated.
+        """
+        with self._db.transaction():
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute(
+                "ALTER TABLE records "
+                "ADD COLUMN extra_digest TEXT NOT NULL DEFAULT ''"
+            )
             self._db.execute(_CREATE_KIND_EXTRA)
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
