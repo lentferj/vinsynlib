@@ -599,9 +599,9 @@ step.
 
 | # | Date | Step | Model | Commit | Gates | Hardware | Status |
 |---|------|------|-------|--------|-------|----------|--------|
-| 0.1 | | environment + baselines | orchestrator | — | ensqsqed 1006p/12s; vinsynlib 859p | — | |
-| 0.2 | | prompt + branches | orchestrator | | | — | |
-| 0.3 | | dependency switch | | | | — | |
+| 0.1 | 2026-11-30 | environment + baselines | orchestrator | — | ensqsqed 1006p/12s; vinsynlib 859p | — | done |
+| 0.2 | 2026-11-30 | prompt + branches | orchestrator | vinsynlib 0eb9c1c | pushed adopt branch | — | done |
+| 0.3 | 2026-11-30 | dependency switch | opencode/hy4-flash-free | ensqsqed ce405d5 | 1006p/12s, lint+type green; vinsynlib 0.4.5 @ 0eb9c1c | — | done |
 | 1.1 | | adopter v1 migration | | | | — | |
 | 1.2 | | v1 digest stability | | | | — | |
 | 1.3 | | screen seam audit | | | | — | |
