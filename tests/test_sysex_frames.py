@@ -91,6 +91,22 @@ def test_a_whole_frame_gets_no_content_verdict() -> None:
     assert frame.error == ""
 
 
+def test_a_checksum_bad_but_terminated_frame_has_no_error() -> None:
+    # The scanner verifies no checksum at all, so ``error`` is structural
+    # only: unterminated, empty, or nothing. A frame whose bytes would
+    # fail any instrument's checksum comes back whole with the empty
+    # error under both disciplines -- the contract a consumer that drops
+    # every verdict-carrying frame leans on, because such a wrapper
+    # keeps precisely the structurally broken frames and never a merely
+    # semantically suspect one.
+    frame = b"\xf0\x41\x10\x42\x00\x7f\xf7"  # a checksum byte, summed wrong
+    banked = sysex.split_frames(frame)
+    resync = sysex.split_frames_resync(frame)
+    for result in (banked, resync):
+        assert result.frames == [sysex.Frame(frame)]
+        assert result.frames[0].error == ""
+
+
 def test_read_sqs_extracts_the_embedded_stream(tmp_path: Path) -> None:
     stream = _FRAME_A + _FRAME_B
     path = tmp_path / "bank.sqs"

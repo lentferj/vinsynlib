@@ -24,7 +24,7 @@ order shows up here rather than in a consumer's import dialog.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -34,6 +34,7 @@ from vinsynlib.syxdb import (
     Mask,
     RecordCodec,
     SyxLibrary,
+    SyxMatch,
     sound_digest,
 )
 
@@ -258,6 +259,63 @@ def test_matching_without_a_codec_is_refused() -> None:
         pytest.raises(ValueError, match="codec"),
     ):
         store.find_matches(PATCH)
+
+
+# --- the match surface -------------------------------------------------------
+
+
+def test_a_subclassed_match_survives_the_policy_engine_intact(
+    library: SyxLibrary,
+) -> None:
+    # The adoption subclassed SyxMatch to carry an extra field, and its
+    # call sites read that field off the decisions the policy engine
+    # hands back -- a Skip names its match, an Ask keeps the list. The
+    # engine holds the values it was given: it neither rebuilds nor
+    # downcasts them to the base class, so the subclass field rides
+    # every decision through, the very object in, the very object out.
+    library.insert_record(PATCH, kind="patch")
+    base = library.find_matches(PATCH)[0]
+
+    @dataclass(frozen=True)
+    class RoutedMatch(SyxMatch):
+        routing_differ: bool = False
+
+    routed = RoutedMatch(
+        row=base.row,
+        tier=base.tier,
+        names_differ=base.names_differ,
+        routing_differ=True,
+    )
+    asked = syxdb.apply_policy([routed], syxdb.DuplicatePolicy.PER_HIT)
+    assert isinstance(asked, syxdb.Ask)
+    assert asked.matches == [routed]
+    assert asked.matches[0] is routed
+    assert asked.matches[0].routing_differ is True
+    skipped = syxdb.apply_policy([routed], syxdb.DuplicatePolicy.DISCARD_FULL)
+    assert isinstance(skipped, syxdb.Skip)
+    assert skipped.match is routed
+    assert skipped.match.routing_differ is True
+
+
+def test_with_tiers_builds_no_match_so_a_subclass_field_cannot_be_dropped(
+    library: SyxLibrary, codec: FakeCodec
+) -> None:
+    # A review asked whether with_tiers' reconstruction could strip an
+    # extra field a SyxMatch subclass carries. It cannot, and this pin
+    # is why: with_tiers manufactures no match at all. Its pairs are the
+    # store's own row objects and a tier string, so the subclass
+    # instances a consumer builds from a group's rows stay the
+    # consumer's, untouched by anything in the library.
+    library.insert_record(b"AA\x01\x02\x07", kind="patch")
+    library.insert_record(b"BB\x01\x02\x07", kind="patch")
+    group = library.duplicate_groups()[0]
+    pairs = group.with_tiers(codec)
+    assert all(
+        isinstance(pair, tuple)
+        and isinstance(pair[0], syxdb.SyxRecord)
+        and isinstance(pair[1], str)
+        for pair in pairs
+    )
 
 
 # --- duplicate_groups --------------------------------------------------------

@@ -215,7 +215,10 @@ class Frame:
     ``error`` is empty for a structurally complete frame. It is set when a
     frame cannot exist at all -- truncated or empty -- and the frame is
     still returned so the caller can see the bytes. No verdict about the
-    message's content belongs here.
+    message's content belongs here. No checksum is verified here either:
+    a structurally whole frame whose bytes would fail an instrument's
+    checksum still carries the empty error, because this layer hands
+    bytes back and judging them is the unit's codec's question.
     """
 
     data: bytes

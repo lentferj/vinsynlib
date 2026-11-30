@@ -147,6 +147,38 @@ def test_bit_clearing_is_exact_to_the_bit() -> None:
     )
 
 
+def test_overlapping_mask_runs_clear_the_union_exactly_once() -> None:
+    # A codec describes its mask in the order the manufacturer's tables
+    # present it, so its runs can overlap: nanosyned's drum-mode routing
+    # bits sit inside the keyboard FX-level bits. The digest paths clear
+    # the union, bit by bit, and a clear is idempotent -- so the result
+    # is the honest single clear of every union bit, never a corrupted
+    # second pass, and the digest is sha256 of exactly those bytes.
+    codec = FakeCodec(sound_mask=Mask((0, 16), (12, 12)))  # bits 12-15 shared
+    record = bytes([0xFF, 0xFF, 0xAA, 0x55, 0x11])
+    expected = bytearray(record)
+    for bit in (*range(16), *range(12, 24)):  # the two runs' union
+        expected[bit >> 3] &= ~(1 << (bit & 7))
+    assert masked_sound(record, "patch", codec) == bytes(expected)
+    assert (
+        sound_digest(record, "patch", codec)
+        == hashlib.sha256(bytes(expected)).hexdigest()
+    )
+
+
+def test_an_extra_mask_inside_the_sound_mask_clears_the_same_bytes() -> None:
+    # The extra digest clears the sound mask first and the extra mask
+    # into the same bytes, so runs shared between the two masks are
+    # cleared twice -- which is the same as once. When the extra mask's
+    # bits all sit inside the sound mask, the looser key is therefore
+    # exactly the sound key: the honest union, never a wrong byte.
+    codec = FakeCodec(sound_mask=Mask((0, 16), (16, 16), (32, 1)))
+    record = b"AB\x01\x02\x07"  # bit 32 set, and inside both masks
+    assert extra_digest(record, "patch", codec) == sound_digest(
+        record, "patch", codec
+    )
+
+
 def test_sound_digest_survives_a_rename() -> None:
     codec = FakeCodec(sound_mask=Mask((0, 16)))
     original = b"AB\x01\x02\x07"

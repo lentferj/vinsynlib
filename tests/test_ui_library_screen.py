@@ -22,6 +22,8 @@ from vinsynlib.syxdb import (
     Mask,
     RecordCodec,
     SyxLibrary,
+    SyxMatch,
+    SyxRecord,
 )
 from vinsynlib.ui.browser import BrowserApp
 from vinsynlib.ui.confirm import ConfirmScreen
@@ -964,6 +966,84 @@ async def test_row_note_speaks_in_the_duplicate_prompt() -> None:
         await pilot.pause()
         assert store.count() == 3
         assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+
+
+async def test_row_note_s_receives_the_row_then_the_pair_bytes() -> None:
+    # The call convention a consumer's seam is spelled against, pinned by
+    # capture: the detail path hands the seam the store's row object --
+    # the record whose digests a plain row's note reads -- with no match
+    # (``None`` in the two-argument spelling), while the duplicate prompt
+    # hands it the incoming row's raw bytes and the match itself, because
+    # the prompt asks about a *pair* and a hardware fact about one, such
+    # as an output-routing difference, lives in those two things.
+    calls: list[tuple[Any, Any]] = []
+
+    def note(record: Any, match: Any = None) -> str:
+        calls.append((record, match))
+        return "noted"
+
+    store = _import_store()
+    screen = LibraryScreen(
+        store,
+        favorites=favorites,
+        import_source=lambda: [FX_ONLY, FRESH],
+        row_note=note,
+    )
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        # Detail path: the store's row object, and match=None.
+        assert len(calls) >= 1
+        assert all(
+            isinstance(record, SyxRecord) and match is None
+            for record, match in calls
+        )
+        assert calls[0][0] == store.get(1)
+        calls.clear()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        # Prompt path: the incoming row's record bytes, and the match.
+        assert any(match is not None for _, match in calls)
+        record, match = calls[-1]
+        assert isinstance(record, bytes)
+        assert record == FX_ONLY.record
+        assert isinstance(match, SyxMatch)
+        assert match.row == store.get(1)
+        await pilot.press("y")
+        await pilot.pause()
+        assert store.count() == 3  # the walk itself is unaffected
+
+
+async def test_a_one_argument_row_note_gets_the_record_alone() -> None:
+    # The other honest spelling: one positional argument everywhere, the
+    # store row object on the detail path and the incoming row's bytes on
+    # the prompt path -- the match is never forced onto a seam that did
+    # not ask for it.
+    calls: list[tuple[Any, ...]] = []
+
+    def note(record: Any) -> str:
+        calls.append((record,))
+        return "noted"
+
+    screen = LibraryScreen(
+        _import_store(), import_source=lambda: [FX_ONLY, FRESH], row_note=note
+    )
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        assert all(
+            len(call) == 1 and isinstance(call[0], SyxRecord) for call in calls
+        )
+        calls.clear()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        assert len(calls[-1]) == 1
+        assert isinstance(calls[-1][0], bytes)
+        assert calls[-1][0] == FX_ONLY.record
+        await pilot.press("y")
+        await pilot.pause()
 
 
 async def test_the_duplicate_prompt_has_no_note_without_the_seam() -> None:
