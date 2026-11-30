@@ -444,8 +444,10 @@ Add `ensqsqed/syxdblib.py` with the three adapters:
   `Sender` seam; nanosyned's `ask_mode` is the model). A locked gate
   and a bank the unit cannot take are `ValueError`s naming the reason,
   which the shared screen renders as the send result. The destination
-  is the row's position in the bank, as the local browser did; a row
-  with no valid source slot falls back to the single-mapping screen.
+  is the row's stored `source_slot` when every row has one that is
+  valid and unique — exactly what the local whole-selection send
+  built — falling back to the existing single-mapping screen
+  (`app.library_open_single_import`) for an ambiguous selection.
 - `EnsPreviewer`: main-thread gate check, exchange acquisition, edit
   buffer load, read-back and classification: byte-identical is
   `PREVIEW_VERIFIED`; any difference is `PREVIEW_MISMATCH` with the
@@ -476,6 +478,19 @@ only where the local screen showed a fact the shared one does not).
   absent, read the legacy `library_autopreview`; same for
   `library.autoplay`/`library_autoplay`; write the shared keys from
   then on. The legacy keys are read once and never written again.
+- **Open the bound store:** the shared screen deliberately refuses
+  `library=None` because it has no application name. `main` and
+  `action_library` must open `sq.syxdb.SyxLibrary()` (or the injected
+  path) through the bound codec, never pass `None` on.
+- **Keep `config.toml` scalar-only:** `vinsynlib.config.Settings.update`
+  refuses a file that holds tables or lists (a foreign-file guard).
+  ensqsqed's `categories` is currently written as a list, so once it is
+  present the library's toggles cannot persist. Encode multi-valued
+  settings as scalars (e.g. a comma-separated string) in
+  `sq/config.py`, with a one-time read migration from the legacy list
+  form, and test both the migration and toggle persistence with a
+  categories value present. This is an ensqsqed-local fact, not a
+  library gap.
 - Keep the app's `L` binding, `KeyHints` legend (within
   `MAX_LINES = 4`), `library_send`/`library_open_single_import`
   hand-offs and the demo device's `audition_notes` mirror.
@@ -602,9 +617,9 @@ step.
 | 0.1 | 2026-11-30 | environment + baselines | orchestrator | — | ensqsqed 1006p/12s; vinsynlib 859p | — | done |
 | 0.2 | 2026-11-30 | prompt + branches | orchestrator | vinsynlib 0eb9c1c | pushed adopt branch | — | done |
 | 0.3 | 2026-11-30 | dependency switch | opencode/hy4-flash-free | ensqsqed ce405d5 | 1006p/12s, lint+type green; vinsynlib 0.4.5 @ 0eb9c1c | — | done |
-| 1.1 | | adopter v1 migration | | | | — | |
-| 1.2 | | v1 digest stability | | | | — | |
-| 1.3 | | screen seam audit | | | | — | |
+| 1.1 | 2026-11-30 | adopter v1 migration | opencode/deepseek-v4.1-flash-free | vinsynlib fea5e3a | 872p | — | done |
+| 1.2 | 2026-11-30 | v1 digest stability | opencode/deepseek-v4.1-flash-free | ensqsqed 9f5541f; vinsynlib 475ee21 | 876p | — | done |
+| 1.3 | 2026-11-30 | screen seam audit | opencode/deepseek-v4.1-flash-free | vinsynlib 5f7b67e | 878p | — | done; one gap fixed |
 | 2.1 | | codec skeleton | | | | — | |
 | 2.2 | | sound mask + golden | | | | — | |
 | 2.3 | | tier parity | | | | — | |
@@ -629,3 +644,20 @@ step.
 ### Notes / deviations / fed-back library fixes
 
 (append as they happen)
+
+- 1.3: the shared `SourceRow` gained `source_path` (the one provenance fact
+  ensqsqed stored and the row type dropped); fed back as
+  `ui/library: the source row carries the file path (from ensqsqed
+  adoption)` at `5f7b67e`.
+- 1.3 accepted mechanism deltas (library behaviour, not gaps): `escape`
+  backs out of a search/filter/view before closing; `v` cycles three
+  views (all / favourites / non-favourites) instead of two; dedupe is a
+  two-press report-then-walk; the policy labels/order/default are the
+  library's; a verified preview reports `played` through
+  `PreviewResult` rather than appending "notes played" to the line.
+- 1.3 consumer-side conversions (to do in Phase 4): the
+  permanent-store choice moves into `EnsSender`'s mode question; the
+  ui-state keys migrate once from `library_autopreview`/
+  `library_autoplay`; `action_library` must open the bound default
+  store rather than pass `None`; `categories` must be written as a
+  scalar (the shared settings writer refuses list-holding files).
