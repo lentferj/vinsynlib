@@ -78,6 +78,23 @@ stream raises :class:`SqsUnsupported`; a native body sitting *beside* a
 SysEx body is merely skipped and counted. The listed dialect has no
 native-body concept to refuse: its scan knows frames and junk, not body
 layouts, so a container holding nothing frame-shaped simply reads as empty.
+
+**A mixed body is neither a stream nor native data.** The qesence-era
+banked writer has been seen embedding complete ``F0``…``F7`` frames inside
+a BODY that is otherwise MidiQuest-native -- native bytes first, the
+messages some distance in, native bytes again after. Refusing such a body
+would silently lose the banks it carries (its frames decode to real
+sounds), and taking the whole body would hand the native bytes to a codec
+that cannot read them. So a banked body that is neither a pure stream nor
+frame-free native data is scanned with :func:`split_frames`' verdict
+discipline and its *complete* frames -- and only those -- become that
+FORM's bank payload, exactly as a pure stream would have been handed over;
+the non-frame bytes are not payload and are accounted for only in
+:attr:`SqsFile.mixed_bodies`. The scan finds frames, it never
+manufactures one: a body with no complete ``F0``…``F7`` in it is still
+native, and still refused the kwsed way, prefix and all -- the
+dropped-leading-``F0`` repair keeps its own first-byte guard against
+framing native bytes.
 """
 
 from __future__ import annotations
@@ -124,9 +141,12 @@ class SqsUnsupported(ValueError):
     """A ``.sqs`` file with no stream this family can hand to a codec.
 
     Raised only for the banked dialect's refusal: every ``BODY`` held
-    MidiQuest-native data. That data has a layout of MidiQuest's own;
-    treating it as an instrument's SysEx would manufacture sounds that were
-    never in the file, so the file is refused instead. A listed-dialect
+    MidiQuest-native data with no complete frame inside it. That data has a
+    layout of MidiQuest's own; treating it as an instrument's SysEx would
+    manufacture sounds that were never in the file, so the file is refused
+    instead. A body that merely holds native bytes *around* complete
+    ``F0``…``F7`` frames is not this refusal -- its frames are its bank's
+    payload and its non-frame bytes are counted, not kept. A listed-dialect
     container never raises it -- its scan has no native-body concept, and a
     container with nothing frame-shaped reads as empty.
     """
@@ -157,17 +177,24 @@ class SqsFile:
     bank to join.
 
     ``native_bodies`` counts banked-dialect bodies skipped for carrying
-    MidiQuest-native data rather than a stream; the listed dialect has no
-    native-body concept and always reports 0. They are counted rather than
-    silently discarded, the same way emorphed counts foreign messages: a
-    caller reporting what a file held should be able to say that something
-    was left on the table. ``dropped`` counts the listed dialect's dangling
+    MidiQuest-native data with no complete frame in them at all; the listed
+    dialect has no native-body concept and always reports 0. They are counted
+    rather than silently discarded, the same way emorphed counts foreign
+    messages: a caller reporting what a file held should be able to say that
+    something was left on the table. ``mixed_bodies`` counts the third kind
+    the qesence-era files exposed: a banked body holding MidiQuest-native
+    bytes *around* complete ``F0``…``F7`` frames. Its frames are the bank's
+    payload; the non-frame bytes are not payload and are not kept -- they
+    are accounted for only by this count, which is why the count exists.
+    The listed dialect has no body concept and always reports 0.
+    ``dropped`` counts the listed dialect's dangling
     headers -- bytes abandoned mid-frame when the scan resynced at the next
     ``F0``; the banked dialect drops nothing and reports 0.
     """
 
     stream: bytes
     native_bodies: int = 0
+    mixed_bodies: int = 0
     banks: list[bytes] = field(default_factory=list)
     dialect: str = DIALECT_BANKED
     dropped: int = 0
@@ -349,17 +376,33 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
 
     pieces: list[bytes] = []
     native = 0
+    mixed = 0
     banks: list[bytes] = []
     for index, form_offset in enumerate(forms):
         bound = forms[index + 1] if index + 1 < len(forms) else len(data)
         carried: list[bytes] = []
         for body in _body_chunks(data, form_offset, bound):
-            stream = _extract_stream(body)
-            if stream:
-                pieces.append(stream)
-                carried.append(stream)
-            elif body:
-                native += 1
+            payload = _extract_stream(body)
+            if not payload and body:
+                # Neither a pure stream nor frame-free native data: the
+                # qesence-era writer embeds complete frames inside native
+                # bytes. Scan with the banked discipline's own verdict
+                # rules and take complete frames only -- an incomplete
+                # remainder stays with the non-frame bytes, which are not
+                # payload and are accounted for only by the count.
+                complete = [
+                    frame.data
+                    for frame in split_frames(body).frames
+                    if frame.error == ""
+                ]
+                if complete:
+                    payload = b"".join(complete)
+                    mixed += 1
+                else:
+                    native += 1
+            if payload:
+                pieces.append(payload)
+                carried.append(payload)
             # An empty BODY is an empty bank, not a native body: a bank
             # that carries nothing still happened, and a container of
             # empty banks is empty rather than refused.
@@ -369,7 +412,7 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
             "no extractable SysEx in .sqs file: it holds MidiQuest-native "
             "data, which this family cannot decode"
         )
-    return SqsFile(b"".join(pieces), native, banks, DIALECT_BANKED)
+    return SqsFile(b"".join(pieces), native, mixed, banks, DIALECT_BANKED)
 
 
 def _read_listed(data: bytes, signatures: list[int]) -> SqsFile:
@@ -402,7 +445,9 @@ def _read_listed(data: bytes, signatures: list[int]) -> SqsFile:
         if 0 <= index < len(banks):
             banks[index].extend(data[start:end])
     listed_banks = [bytes(bank) for bank in banks]
-    return SqsFile(b"".join(pieces), 0, listed_banks, DIALECT_LISTED, dropped)
+    return SqsFile(
+        b"".join(pieces), 0, 0, listed_banks, DIALECT_LISTED, dropped
+    )
 
 
 def is_sqs(source: bytes | str | PathLike[str]) -> bool:

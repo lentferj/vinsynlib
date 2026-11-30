@@ -268,6 +268,99 @@ def test_a_banked_chunk_that_overruns_its_bound_is_refused() -> None:
         sysex.read_sqs_bytes(bytes(raw))
 
 
+# -- the banked dialect: mixed bodies ----------------------------------------
+#
+# The qesence-era writer embeds complete F0...F7 frames inside a BODY that
+# is otherwise MidiQuest-native: native bytes first, the messages some
+# distance in, native bytes again after. The fixture below synthesizes that
+# shape (never the real file's contents): a banked LIST whose middle FORM's
+# BODY is a native-looking prefix, a few frames, and a native suffix.
+
+
+_NATIVE_PREFIX = b"\x80\x81\x82\x83\x00\x01\x13\x29\x0b\x6d"
+_NATIVE_SUFFIX = b"\x90\x91\xa2\x05\x44\x24"
+
+
+def test_a_mixed_banked_body_yields_its_frames_as_the_bank_payload() -> None:
+    # Refusing the body would silently lose the bank -- its frames decode
+    # to real sounds. The frames are the bank's payload, exactly as a pure
+    # stream would have been handed over; the native bytes around them are
+    # not payload and are accounted for only by the count.
+    first, second, third = _program(0), _program(1), _program(2)
+    mixed = _NATIVE_PREFIX + second + third + _NATIVE_SUFFIX
+    sqs = sysex.read_sqs_bytes(_banked_forms((first,), (mixed,), (b"",)))
+    assert sqs.dialect == sysex.DIALECT_BANKED
+    assert sqs.banks == [first, second + third, b""]
+    assert sqs.stream == first + second + third
+    assert sqs.mixed_bodies == 1
+    assert sqs.native_bodies == 0
+    assert sqs.dropped == 0
+
+
+def test_a_mixed_banked_body_beside_a_native_body_counts_honestly() -> None:
+    # A native body still counts as native; the mixed one counts as mixed.
+    # Neither disturbs the other's bank.
+    first = _program(0)
+    mixed = _NATIVE_PREFIX + first + _NATIVE_SUFFIX
+    native = b"MQNT\x00\x01\x02\x03"
+    sqs = sysex.read_sqs_bytes(_banked_forms((mixed,), (native,)))
+    assert sqs.banks == [first, b""]
+    assert sqs.stream == first
+    assert sqs.mixed_bodies == 1
+    assert sqs.native_bodies == 1
+
+
+def test_a_mixed_banked_body_keeps_no_verdict_frame() -> None:
+    # The scan takes complete frames only: an incomplete tail is a
+    # verdict, not a frame, so it stays with the native bytes it belongs
+    # to -- the bank carries what the writer finished.
+    dangling = b"\xf0\x00\x00\x0e\x0e\x00\x01"
+    mixed = _NATIVE_PREFIX + _program(0) + dangling
+    sqs = sysex.read_sqs_bytes(_banked(mixed))
+    assert sqs.banks == [_program(0)]
+    assert sqs.stream == _program(0)
+    assert sqs.mixed_bodies == 1
+
+
+def test_a_pure_stream_banked_body_is_not_frame_scanned() -> None:
+    # The pure-stream path keeps its own tolerance: the whole body is the
+    # payload, verdicts and all, so the mixed-body scan must not sharpen
+    # it. Only a body the stream rules reject gets scanned.
+    whole = _program(0) + b"\xf0\xf7"
+    sqs = sysex.read_sqs_bytes(_banked(whole))
+    assert sqs.banks == [whole]
+    assert sqs.stream == whole
+    assert sqs.mixed_bodies == 0
+
+
+def test_a_banked_body_with_no_complete_frame_still_refuses() -> None:
+    # The kwsed refusal is untouched: no complete F0...F7 in the body, no
+    # payload anywhere, the file refused.
+    with pytest.raises(sysex.SqsUnsupported, match="MidiQuest-native"):
+        sysex.read_sqs_bytes(_banked(b"MQNT\x00\x01\x02\x03"))
+
+
+def test_a_dangling_f0_behind_native_bytes_is_still_native() -> None:
+    # The mixed scan finds frames, it never manufactures one: an
+    # unterminated header is a verdict, not a frame, so the body stays
+    # native and the file refuses.
+    body = _NATIVE_PREFIX + b"\xf0\x00\x00\x0e\x0e\x00\x01"
+    with pytest.raises(sysex.SqsUnsupported, match="MidiQuest-native"):
+        sysex.read_sqs_bytes(_banked(body))
+
+
+def test_a_stream_behind_a_native_prefix_with_no_f0_still_refuses() -> None:
+    # The contrast that keeps the fix honest: the same writer has been
+    # seen dropping a stream's leading F0 (kwsed's Wavestation case), and
+    # behind a high-bit native prefix the structural repair must not fire
+    # -- framing native bytes would manufacture sounds that were never in
+    # the file. The repair's first-byte guard keeps refusing, and the
+    # mixed scan finds frames, it never invents one.
+    body = _NATIVE_PREFIX + b"\x00\x00\x0e\x0e\x01\xf7"
+    with pytest.raises(sysex.SqsUnsupported, match="MidiQuest-native"):
+        sysex.read_sqs_bytes(_banked(body))
+
+
 # -- the two splitters, and the disagreement between them -------------------
 
 
