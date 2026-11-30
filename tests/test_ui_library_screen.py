@@ -744,12 +744,8 @@ class WaitingSource:
     bank choice --: the screen's ``I`` press calls it, it answers ``None``
     and opens that modal, and when the outcome is known it re-enters the
     screen's public :meth:`~vinsynlib.ui.library.LibraryScreen.stage_import`
-    with it. Holding the screen rather than constructing the rows eagerly
-    is what makes the delivery a callback and not a second press.
+    with it.
     """
-
-    def __init__(self) -> None:
-        self.screen: Any = None
 
     def __call__(self) -> list[SourceRow] | None:
         return None
@@ -759,7 +755,6 @@ async def test_push_source_says_waiting_then_walks_the_staged_rows() -> None:
     store = _import_store()
     source = WaitingSource()
     screen = LibraryScreen(store, import_source=source)
-    source.screen = screen
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -785,7 +780,6 @@ async def test_push_source_error_renders_the_refused_import() -> None:
     store = _import_store()
     source = WaitingSource()
     screen = LibraryScreen(store, import_source=source)
-    source.screen = screen
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -807,7 +801,6 @@ async def test_push_source_cancel_reports_the_import_cancelled() -> None:
     store = _import_store()
     source = WaitingSource()
     screen = LibraryScreen(store, import_source=source)
-    source.screen = screen
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -825,7 +818,6 @@ async def test_push_source_empty_rows_say_nothing_to_import() -> None:
     store = _import_store()
     source = WaitingSource()
     screen = LibraryScreen(store, import_source=source)
-    source.screen = screen
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -842,7 +834,6 @@ async def test_stage_import_is_refused_while_a_chain_is_live() -> None:
     store = _import_store()
     source = WaitingSource()
     screen = LibraryScreen(store, import_source=source)
-    source.screen = screen
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()

@@ -388,12 +388,18 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
     pieces: list[bytes] = []
     native = 0
     mixed = 0
+    empty = 0
     banks: list[bytes] = []
     for index, form_offset in enumerate(forms):
         bound = forms[index + 1] if index + 1 < len(forms) else len(data)
         carried: list[bytes] = []
         for body in _body_chunks(data, form_offset, bound):
             payload = _extract_stream(body)
+            # An empty BODY is an empty bank, not a native body: a bank
+            # that carries nothing still happened, and a container of
+            # empty banks is empty rather than refused. Counted so the
+            # refusal below can name what it skipped.
+            empty += not body
             if not payload and body:
                 # Neither a pure stream nor frame-free native data: the
                 # qesence-era writer embeds complete frames inside native
@@ -419,14 +425,14 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
             if payload:
                 pieces.append(payload)
                 carried.append(payload)
-            # An empty BODY is an empty bank, not a native body: a bank
-            # that carries nothing still happened, and a container of
-            # empty banks is empty rather than refused.
         banks.append(b"".join(carried))
     if not pieces and native:
+        skipped = "" if not empty else f" ({empty} empty body skipped)"
+        if empty > 1:
+            skipped = f" ({empty} empty bodies skipped)"
         raise SqsUnsupported(
             "no extractable SysEx in .sqs file: it holds MidiQuest-native "
-            "data, which this family cannot decode"
+            "data, which this family cannot decode" + skipped
         )
     return SqsFile(b"".join(pieces), native, mixed, banks, DIALECT_BANKED)
 
@@ -488,8 +494,11 @@ def read_sqs_bytes(data: bytes) -> SqsFile:
     """Extract the SysEx a ``.sqs`` file carried, in file order.
 
     The IFF fences are checked first: an empty file or a missing ``LIST``
-    is a broken container, not a native body, and raises ``ValueError``.
-    The dialect is then detected from the ``FORM`` records themselves and
+    is a broken container, not a native body, and raises ``ValueError``;
+    a ``LIST``-stamped file too short to hold the type word the dialect
+    decision reads -- eight to eleven bytes -- is too short to be
+    anything and is refused the same way, with its size named. The
+    dialect is then detected from the ``FORM`` records themselves and
     each dialect is read by its own writer's rules (see the module
     docstring): the banked dialect walks the sizes it can trust and refuses
     a chunk that overruns its bound; the listed dialect scans past the
@@ -506,8 +515,16 @@ def read_sqs_bytes(data: bytes) -> SqsFile:
     """
     if not data:
         raise ValueError("empty .sqs file")
-    if len(data) < _LIST_HEADER or data[:4] != _MAGIC:
+    if data[:4] != _MAGIC:
         raise ValueError("not a valid .sqs file: missing LIST container")
+    if len(data) < _FORM_HEADER:
+        # A LIST header with no room for its type word, let alone a FORM
+        # record, is too short to be anything: say the size, not a lie
+        # about a missing LIST.
+        raise ValueError(
+            f"not a valid .sqs file: {len(data)} bytes is too short to "
+            "be a container"
+        )
 
     signatures = _form_signatures(data)
     if any(

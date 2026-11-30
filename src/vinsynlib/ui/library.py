@@ -58,6 +58,7 @@ from .. import favorites as favorites_module
 from ..syxdb import (
     TIER_TEXT,
     Ask,
+    Decision,
     DuplicatePolicy,
     ImportRun,
     Skip,
@@ -312,6 +313,25 @@ class DryRunResult(ImportRun):
         self.would_insert += 1
 
 
+def _policy_decision(
+    library: Any, row: SourceRow, policy: DuplicatePolicy
+) -> Decision:
+    """The one decision the live walk and the dry run both reach per row.
+
+    The lookup -- skipped entirely under bypass, exactly as a live run
+    does -- and the policy applied to its matches. Both callers branch on
+    the returned :data:`Decision` and keep their own ledgers: a dry run
+    counts what it would store, the walk stores it. One spelling of
+    lookup-and-decide is why the two cannot drift.
+    """
+    matches = (
+        []
+        if policy is DuplicatePolicy.BYPASS
+        else library.find_matches(row.record, row.kind)
+    )
+    return apply_policy(matches, policy)
+
+
 def dry_run_import(
     library: Any, rows: list[SourceRow], policy: DuplicatePolicy
 ) -> DryRunResult:
@@ -325,12 +345,7 @@ def dry_run_import(
     """
     result = DryRunResult()
     for row in rows:
-        matches = (
-            []
-            if policy is DuplicatePolicy.BYPASS
-            else library.find_matches(row.record, row.kind)
-        )
-        decision = apply_policy(matches, policy)
+        decision = _policy_decision(library, row, policy)
         if isinstance(decision, Skip):
             result.skipped.append(decision)
         elif isinstance(decision, Ask):
@@ -1553,13 +1568,7 @@ class LibraryScreen(ModalScreen[None]):
                 row = rows[index]
                 if hits is None:
                     try:
-                        matches = (
-                            []
-                            if policy is DuplicatePolicy.BYPASS
-                            else self._library.find_matches(
-                                row.record, row.kind
-                            )
-                        )
+                        decision = _policy_decision(self._library, row, policy)
                     except (
                         KeyError,
                         ValueError,
@@ -1568,7 +1577,6 @@ class LibraryScreen(ModalScreen[None]):
                     ) as exc:
                         error_stop(index, row, exc)
                         return
-                    decision = apply_policy(matches, policy)
                     if isinstance(decision, Skip):
                         run.skipped.append(decision)
                         index += 1

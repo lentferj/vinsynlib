@@ -136,11 +136,30 @@ def test_native_body_alone_raises_sqs_unsupported() -> None:
     assert isinstance(info.value, ValueError)
 
 
+def test_native_refusal_names_the_empty_body_it_skipped() -> None:
+    # An empty BODY is an empty bank, not a native body: a file refused
+    # for its native data that also carried one says so, instead of
+    # letting the skipped bank vanish from the message.
+    with pytest.raises(sysex.SqsUnsupported, match="1 empty body skipped"):
+        sysex.read_sqs_bytes(_sqs(b"MQNT\x00\x01\x02\x03", b""))
+
+
+def test_native_refusal_pluralizes_the_empty_body_count() -> None:
+    with pytest.raises(sysex.SqsUnsupported, match="2 empty bodies skipped"):
+        sysex.read_sqs_bytes(_sqs(b"MQNT\x00\x01\x02\x03", b"", b""))
+
+
 @pytest.mark.parametrize(
     ("raw", "message"),
     [
         (b"", "empty .sqs file"),
         (b"JUNK" + b"\x00" * 16, "missing LIST container"),
+        # A LIST header too short to hold its type word, let alone a
+        # FORM record: too short to be anything, so the size is the
+        # honest refusal -- not the old lie about a missing LIST.
+        (b"LIST\x00\x00\x00\x64", "too short to be a container"),
+        (b"LIST\x00\x00\x00\x64\x00\x00\x00", "too short to be a container"),
+        (b"LISTFORM\x00\x00\x00", "too short to be a container"),
         (b"LIST\x00\x00\x00\x64SQS ", "truncated LIST container"),
         (b"LIST\x00\x00\x00\x04SQS ", "no FORM ... BANK records"),
     ],

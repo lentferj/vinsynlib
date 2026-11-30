@@ -292,6 +292,7 @@ _SELECTION = [
         ({"selection": False}, _DB + _DRY_RUN + _POLICY),
         ({"dry_run": False}, _DB + _POLICY + _SELECTION),
         ({"policy": False}, _DB + _DRY_RUN + _SELECTION),
+        # selection=True is the default; kept to state the combination.
         ({"policy": False, "selection": True}, _DB + _DRY_RUN + _SELECTION),
         ({"policy": False, "dry_run": False}, _DB + _SELECTION),
     ],

@@ -151,7 +151,11 @@ device flows stay project-side, where the manufacturer put them.
   sweep could not read in the capture report; a send handler's refusal is
   rendered as the send result instead of escaping `action_send`; and a
   failed audition after a verified load names its reason from
-  `PreviewResult.detail`. (From the nanosyned adoption.)
+  `PreviewResult.detail`. Adopters note: a capture adapter still
+  returning the old `(slot, name, record, kind)` 4-tuples breaks under
+  the new protocol — attribute access on a tuple raises
+  `AttributeError` — so a tuple-based `CaptureSource` must convert to
+  `CaptureItem` at adoption time. (From the nanosyned adoption.)
 
 - **The browser refuses a search that does not compile (`ui/library.py`).**
   `action_search` compiles the needle with the store's exact spelling
