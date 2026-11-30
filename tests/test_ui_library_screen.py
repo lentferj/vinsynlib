@@ -776,6 +776,39 @@ async def test_push_source_says_waiting_then_walks_the_staged_rows() -> None:
         assert screen.chain_live is False
 
 
+async def test_staged_rows_keep_their_source_path() -> None:
+    """A file import's path rides the row into the stored provenance.
+
+    The path is the one provenance fact the shared row type did not carry
+    while ``source_kind`` and ``source_label`` did; a file-sourced import
+    that dropped it would lose where the bytes came from, which the local
+    browser stores and shows. The store's ``insert_record`` already accepts
+    it, so the row carries it and the walk passes it through unchanged.
+    """
+    store = _import_store()
+    row = SourceRow(
+        "Fresh",
+        b"EF\x07\x02\x03\x01",
+        "patch",
+        slot=4,
+        source_kind="syx",
+        source_path="banks/invented.syx",
+        source_label="invented.syx",
+    )
+    screen = LibraryScreen(store, import_source=lambda: [row])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        assert store.count() == 2
+        stored = store.list_records(order="id")[-1]
+        assert stored.source_kind == "syx"
+        assert stored.source_path == "banks/invented.syx"
+        assert stored.source_label == "invented.syx"
+
+
 async def test_push_source_error_renders_the_refused_import() -> None:
     store = _import_store()
     source = WaitingSource()

@@ -92,6 +92,20 @@ def test_source_row_carries_tags_and_note() -> None:
     assert row.note == "held"
 
 
+def test_source_row_carries_the_file_path() -> None:
+    row = SourceRow(
+        "Patch",
+        b"\xf0\xf7",
+        "program",
+        source_kind="syx",
+        source_label="invented.syx",
+        source_path="banks/invented.syx",
+    )
+    assert row.source_kind == "syx"
+    assert row.source_label == "invented.syx"
+    assert row.source_path == "banks/invented.syx"
+
+
 def test_capture_item_defaults_are_unannotated() -> None:
     item = CaptureItem(3, "Patch", b"\xf0\x01\xf7", "program")
     assert item.slot == 3

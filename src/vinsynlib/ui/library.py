@@ -163,9 +163,13 @@ class SourceRow:
     note: str = ""
     # Provenance is part of the row so a device capture can travel through
     # the same insert chain as a file import without a second walk. Defaults
-    # keep file-sourced rows marked as neither device nor labelled.
+    # keep file-sourced rows marked as neither device nor labelled. The
+    # path is the file's own, when there is one: a capture has no file, and
+    # a bank chosen inside a container may have only a label, so it is a
+    # separate field rather than folded into the label.
     source_kind: str = ""
     source_label: str = ""
+    source_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -1497,6 +1501,7 @@ class LibraryScreen(ModalScreen[None]):
                     row.record,
                     kind=row.kind,
                     source_kind=row.source_kind,
+                    source_path=row.source_path,
                     source_label=row.source_label,
                     source_slot=row.slot,
                     favourite=row.favourite,
