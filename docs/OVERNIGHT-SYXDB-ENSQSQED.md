@@ -620,11 +620,12 @@ step.
 | 1.1 | 2026-11-30 | adopter v1 migration | opencode/deepseek-v4.1-flash-free | vinsynlib fea5e3a | 872p | — | done |
 | 1.2 | 2026-11-30 | v1 digest stability | opencode/deepseek-v4.1-flash-free | ensqsqed 9f5541f; vinsynlib 475ee21 | 876p | — | done |
 | 1.3 | 2026-11-30 | screen seam audit | opencode/deepseek-v4.1-flash-free | vinsynlib 5f7b67e | 878p | — | done; one gap fixed |
-| 2.1 | | codec skeleton | | | | — | |
-| 2.2 | | sound mask + golden | | | | — | |
-| 2.3 | | tier parity | | | | — | |
-| 2.4 | | thin store | | | | — | |
-| 2.5 | | store call sites | | | | — | |
+| 2.1 | 2026-11-30 | codec skeleton | opencode/deepseek-v4.1-flash-free | ensqsqed c9835d1 | 1015p/12s | — | done |
+| 2.2 | 2026-11-30 | sound mask + golden | opencode/deepseek-v4.1-flash-free | ensqsqed c96d595 | 1047p/12s | — | done |
+| 2.3 | 2026-12-01 | tier parity | opencode-go/beam-free (a,b exhausted) | ensqsqed 4504d2c | 1052p/12s | — | done |
+| 2.4 | 2026-12-01 | thin store | opencode-go/beam-free | ensqsqed 6aed1f7 | 1052p/12s | — | done |
+| 2.4a | 2026-12-01 | pin v1 fixture tool | opencode-go/beam-free | ensqsqed 9d0f2a0 | 1052p/12s | — | done |
+| 2.5 | 2026-12-01 | store call sites | opencode-go/beam-free | ensqsqed 752b433 | 1052p/12s | — | done |
 | 3.1 | | CLI policy | | | | — | |
 | 3.2 | | CLI docs | | | | — | |
 | 4.1 | | adapters | | | | — | |
@@ -661,3 +662,17 @@ step.
   `library_autoplay`; `action_library` must open the bound default
   store rather than pass `None`; `categories` must be written as a
   scalar (the shared settings writer refuses list-holding files).
+- 2.3: both `opencode/*-free` models returned "Free usage limit
+  reached" (deepseek-v4.1-flash-free and hy4-flash-free); the chain fell
+  through to `opencode-go/beam-free`, which served steps 2.3–2.5.
+- 2.4: the old `favourites_only=False` bool was a trap — the shared
+  `favourites` is tri-state and `False` means *non*-favourites. The
+  wrapper maps the legacy default to `None`; step 2.5 removed the bool
+  spelling entirely.
+- 2.4a: after the cutover, `tools/dump_legacy_v1_fixture.py` would have
+  written the shared shape; it now pins the legacy v1 DDL directly
+  (nanosyned's pattern) and still reproduces the committed fixture
+  byte for byte.
+- 2.4: the shared `SyxRecord` has no `tier` field; the always-empty
+  reserved column was removed from the project's rows, and the real
+  tier is read through `DuplicateGroup.with_tiers`.
