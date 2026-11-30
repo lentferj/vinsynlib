@@ -687,6 +687,126 @@ async def test_empty_source_says_nothing_to_import() -> None:
         assert pilot.app.screen is screen
 
 
+class WaitingSource:
+    """A push-based import source: answers None, stages the outcome later.
+
+    The shape a source with a modal of its own takes -- a file picker, a
+    bank choice --: the screen's ``I`` press calls it, it answers ``None``
+    and opens that modal, and when the outcome is known it re-enters the
+    screen's public :meth:`~vinsynlib.ui.library.LibraryScreen.stage_import`
+    with it. Holding the screen rather than constructing the rows eagerly
+    is what makes the delivery a callback and not a second press.
+    """
+
+    def __init__(self) -> None:
+        self.screen: Any = None
+
+    def __call__(self) -> list[SourceRow] | None:
+        return None
+
+
+async def test_push_source_says_waiting_then_walks_the_staged_rows() -> None:
+    store = _import_store()
+    source = WaitingSource()
+    screen = LibraryScreen(store, import_source=source)
+    source.screen = screen
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        # The waiting answer, not the "nothing to import" lie.
+        assert app.last_status == "waiting for the import source…"
+        assert app.last_status_refused is False
+        assert pilot.app.screen is screen
+        assert screen.chain_live is False
+        # The staged rows enter the same walk a synchronous source's do.
+        screen.stage_import([FULL, FRESH])
+        await pilot.pause()
+        await _pick_policy(pilot, 1)
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert "imported 2, skipped 0, asked 0" in pilot.app.last_status
+        assert screen.chain_live is False
+
+
+async def test_push_source_error_renders_the_refused_import() -> None:
+    store = _import_store()
+    source = WaitingSource()
+    screen = LibraryScreen(store, import_source=source)
+    source.screen = screen
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        screen.stage_import(error="missing.syx: no such file")
+        await pilot.pause()
+        assert (
+            app.last_status
+            == "could not read import source: missing.syx: no such file"
+        )
+        assert app.last_status_refused is True
+        assert store.count() == 1
+        assert pilot.app.screen is screen
+
+
+async def test_push_source_cancel_reports_the_import_cancelled() -> None:
+    store = _import_store()
+    source = WaitingSource()
+    screen = LibraryScreen(store, import_source=source)
+    source.screen = screen
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        screen.stage_import()
+        await pilot.pause()
+        assert app.last_status == "import cancelled"
+        assert app.last_status_refused is False
+        assert store.count() == 1
+
+
+async def test_push_source_empty_rows_say_nothing_to_import() -> None:
+    store = _import_store()
+    source = WaitingSource()
+    screen = LibraryScreen(store, import_source=source)
+    source.screen = screen
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        screen.stage_import([])
+        await pilot.pause()
+        assert app.last_status == "nothing to import"
+        assert store.count() == 1
+
+
+async def test_stage_import_is_refused_while_a_chain_is_live() -> None:
+    store = _import_store()
+    source = WaitingSource()
+    screen = LibraryScreen(store, import_source=source)
+    source.screen = screen
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        screen._chain_live = True
+        screen.stage_import([FRESH])
+        await pilot.pause()
+        assert "chain" in app.last_status
+        assert app.last_status_refused is True
+        assert store.count() == 1
+
+
 async def test_policy_choice_names_all_four_family_options() -> None:
     screen = LibraryScreen(_import_store(), import_source=lambda: [FRESH])
     async with CallbackApp().run_test() as pilot:
@@ -1875,6 +1995,47 @@ async def test_a_and_p_toggle_and_persist_to_ui_state(tmp_path: Any) -> None:
     second = LibraryScreen(_store(), ui_state_path=str(path))
     assert second._auto_preview is True
     assert second._auto_play is True
+
+
+async def test_ui_state_settings_seam_writes_the_applications_file(
+    tmp_path: Any,
+) -> None:
+    path = tmp_path / "ui-state.toml"
+    settings = config.Settings("othertool", str(tmp_path / "config.toml"))
+    screen = LibraryScreen(
+        _store(), ui_state_path=str(path), ui_state_settings=settings
+    )
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.press("p")
+        await pilot.pause()
+        assert screen._auto_preview is True
+        assert screen._auto_play is True
+        # Both toggles live in the file the application owns, under the
+        # application's own name.
+        assert settings.load_ui_bool("library.autopreview", str(path)) is True
+        assert settings.load_ui_bool("library.autoplay", str(path)) is True
+    # The owner guard stays the truth: a file headed by another tool's
+    # name reads as nothing to that tool, the library's default included.
+    stranger = config.Settings("vinsynlib", str(tmp_path / "config.toml"))
+    assert stranger.load_ui_bool("library.autopreview", str(path)) is None
+    assert stranger.load_ui_bool("library.autoplay", str(path)) is None
+
+
+async def test_ui_state_settings_seam_restores_the_toggles(
+    tmp_path: Any,
+) -> None:
+    path = tmp_path / "ui-state.toml"
+    settings = config.Settings("othertool", str(tmp_path / "config.toml"))
+    settings.save_ui_state("library.autopreview", True, str(path))
+    settings.save_ui_state("library.autoplay", False, str(path))
+    screen = LibraryScreen(
+        _store(), ui_state_path=str(path), ui_state_settings=settings
+    )
+    assert screen._auto_preview is True
+    assert screen._auto_play is False
 
 
 async def test_toggles_are_session_only_without_a_path() -> None:

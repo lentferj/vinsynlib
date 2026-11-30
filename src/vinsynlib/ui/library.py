@@ -112,8 +112,12 @@ KEY_HINTS: tuple[str, ...] = (
     "esc close",
 )
 
-#: The name written into the ui-state file's header. It only decides whose
-#: file this is; the path itself is always handed in by the application.
+#: The owner name stamped into the ui-state file when the screen was given
+#: no settings object of its own. It only decides whose file this is; the
+#: path itself is always handed in by the application, and a consumer
+#: running the screen inside its own application hands in that
+#: application's :class:`~vinsynlib.config.Settings` instead -- see the
+#: ``ui_state_settings`` constructor seam.
 _UI_STATE_APP = "vinsynlib"
 
 #: The read-back matched the record byte for byte.
@@ -428,28 +432,36 @@ def _coerce_library(value: Any) -> Any:
     return SyxLibrary(path)
 
 
-def _load_ui_toggle(path: str, key: str) -> bool:
+def _load_ui_toggle(
+    settings: config_module.Settings, path: str, key: str
+) -> bool:
     """Read one remembered boolean, defaulting to off when absent.
 
     The ui-state file is disposable, so a missing key -- or a hand-edited
     value that is not a bool -- is an ordinary start-up, not an error. The
-    settings object is built here rather than held on the screen: every
-    path is explicit, so there is no state worth keeping between calls.
+    settings object is the screen's: the application's own when the
+    consumer handed one in, the library's default otherwise, so the owner
+    guard of whichever file is named decides what may be read from it.
     """
-    value = config_module.Settings(_UI_STATE_APP).load_ui_state(
-        key, path, default=False
-    )
+    value = settings.load_ui_state(key, path, default=False)
     return value if isinstance(value, bool) else False
 
 
-def _save_ui_toggles(path: str, autopreview: bool, autoplay: bool) -> None:
+def _save_ui_toggles(
+    settings: config_module.Settings,
+    path: str,
+    autopreview: bool,
+    autoplay: bool,
+) -> None:
     """Remember both preview toggles in one settings object.
 
     Two keys go together even when only one changed: the file is rewritten
     whole on every save, so writing one key at a time reads and rewrites
-    between them and a failure in between loses the other.
+    between them and a failure in between loses the other. The settings
+    object is the screen's -- see ``ui_state_settings`` -- so the file is
+    written under the name of the application that owns it, and a file
+    owned by another tool is still refused rather than overwritten.
     """
-    settings = config_module.Settings(_UI_STATE_APP)
     settings.save_ui_state("library.autopreview", autopreview, path)
     settings.save_ui_state("library.autoplay", autoplay, path)
 
@@ -464,6 +476,15 @@ class LibraryScreen(ModalScreen[None]):
     screen. Rows are read on the main thread -- there is no worker here --
     and a rebuild keeps the highlighted record rather than the row number,
     so toggling an annotation does not jump the cursor.
+
+    The two preview toggles persist wherever the application's ui-state
+    lives: the file named by ``ui_state_path``, written under the ownership
+    of the ``ui_state_settings`` handed in. Unwired, the settings object is
+    the library's own, which is right for a screen the library application
+    runs; a consumer running the screen inside its own application hands in
+    its own, so the toggles live in one file instead of earning a second
+    one stamped with the library's name. The owner guard stays the truth
+    either way: a file headed by another tool's name is still refused.
     """
 
     #: The family's four policies, in the order the screen offers them. The
@@ -529,8 +550,9 @@ class LibraryScreen(ModalScreen[None]):
         send_handler: Callable[[SourceBank], None] | None = None,
         previewer: Previewer | None = None,
         capture_source: CaptureSource | None = None,
-        import_source: Callable[[], list[SourceRow]] | None = None,
+        import_source: Callable[[], list[SourceRow] | None] | None = None,
         ui_state_path: str | None = None,
+        ui_state_settings: config_module.Settings | None = None,
         row_note: Callable[..., str] | None = None,
         extra_column: tuple[str, Callable[[Any], str]] | None = None,
         **kwargs: Any,
@@ -544,9 +566,25 @@ class LibraryScreen(ModalScreen[None]):
         self._capture_source = capture_source
         # The project picks files and parses them; this screen only walks
         # the rows it hands back. None is a wiring gap, not a prompt to
-        # guess at a file dialog of our own.
+        # guess at a file dialog of our own. The seam has two shapes: a
+        # synchronous source returns the rows and the import starts at
+        # once, while a push-based source returns None -- it opens its own
+        # picker or bank choice as a modal and delivers the outcome later
+        # through the public :meth:`stage_import`, so the screen says it
+        # is waiting instead of claiming there was nothing to import.
         self._import_source = import_source
         self._ui_state_path = ui_state_path
+        # The toggles' file is the application's ui-state file, and the
+        # owner guard is the truth about whose it is. The settings object
+        # is held rather than rebuilt per call because the consumer's is
+        # possibly shared -- its once-per-refusal warnings stay once per
+        # application instead of once per call -- and the default is only
+        # built when no one handed one in.
+        self._ui_state_settings = (
+            ui_state_settings
+            if ui_state_settings is not None
+            else config_module.Settings(_UI_STATE_APP)
+        )
         # Display facts the store does not carry -- hardware-derived things
         # such as an output-routing state or a digest prefix -- are the
         # consumer's to derive from the record bytes, through two optional
@@ -590,10 +628,14 @@ class LibraryScreen(ModalScreen[None]):
         self._refilling = False
         if ui_state_path is not None:
             self._auto_preview = _load_ui_toggle(
-                ui_state_path, "library.autopreview"
+                self._ui_state_settings,
+                ui_state_path,
+                "library.autopreview",
             )
             self._auto_play = _load_ui_toggle(
-                ui_state_path, "library.autoplay"
+                self._ui_state_settings,
+                ui_state_path,
+                "library.autoplay",
             )
 
     @property
@@ -1110,7 +1152,16 @@ class LibraryScreen(ModalScreen[None]):
         )
 
     def action_import(self) -> None:
-        """Import rows from the project's source into the library (``I``)."""
+        """Import rows from the project's source into the library (``I``).
+
+        The source is synchronous here even when its work is not: a source
+        that needs a modal of its own -- a file picker, a bank choice --
+        returns ``None`` and delivers the outcome later through the public
+        :meth:`stage_import`, which ends in the same policy question and
+        walk this action ends in. Nothing is held while waiting: the
+        source's modal is on top of this screen anyway, and a source that
+        never calls back costs the waiting line and nothing else.
+        """
         if self._refuse_if_busy():
             return
         source = self._import_source
@@ -1127,6 +1178,66 @@ class LibraryScreen(ModalScreen[None]):
                 f"could not read import source: {_literal(exc)}", refused=True
             )
             return
+        if rows is None:
+            # A push-based source has opened its own modal and will call
+            # back through stage_import. Say so: "nothing to import" is
+            # the synchronous answer for a source that was asked and had
+            # nothing, and saying it here is the lie the user can see
+            # while the picker is still up.
+            self._say("waiting for the import source…")
+            return
+        self._begin_import(rows)
+
+    def stage_import(
+        self,
+        rows: list[SourceRow] | None = None,
+        *,
+        error: str | None = None,
+    ) -> None:
+        """Deliver the outcome a push-based import source promised.
+
+        The re-entry point for an ``import_source`` that answered
+        :meth:`action_import` with ``None``: it opened its own file picker
+        or bank choice, and this is where what it found lands. Three
+        spellings, so a push-based source can say everything the
+        synchronous one can:
+
+        * ``stage_import(rows)`` -- the rows are walked exactly as a
+          synchronous source's would be: one policy question, then the
+          same insert chain, the same reports;
+        * ``stage_import(error=...)`` -- the text becomes the same refused
+          line a synchronous read error renders;
+        * ``stage_import()`` -- neither rows nor an error, the user backed
+          out of the source's own modal, and the import is reported as
+          cancelled. An empty ``rows`` list is not the cancel spelling: it
+          reports "nothing to import", the honest answer of a source that
+          was asked and had nothing.
+
+        A source that never calls back leaves the waiting line up and
+        holds nothing: no chain is live, and every other key still works.
+        A callback that lands while another chain owns the screen is
+        refused like any other re-entry, so a stale picker cannot start
+        an import under a live walk.
+        """
+        if self._refuse_if_busy():
+            return
+        if error is not None:
+            self._say(
+                f"could not read import source: {_literal(error)}",
+                refused=True,
+            )
+            return
+        if rows is None:
+            self._say("import cancelled")
+            return
+        self._begin_import(rows)
+
+    def _begin_import(self, rows: list[SourceRow]) -> None:
+        """Ask the policy question and walk ``rows`` under it.
+
+        The one tail both import entry points share, so a synchronous
+        source and a staged one are indistinguishable from here on.
+        """
         if not rows:
             self._say("nothing to import")
             return
@@ -1742,7 +1853,12 @@ class LibraryScreen(ModalScreen[None]):
         """Persist both toggles, or keep them session-only."""
         path = self._ui_state_path
         if path is not None:
-            _save_ui_toggles(path, self._auto_preview, self._auto_play)
+            _save_ui_toggles(
+                self._ui_state_settings,
+                path,
+                self._auto_preview,
+                self._auto_play,
+            )
 
     def _cancel_preview_timer(self) -> None:
         """Drop a pending debounce, if any."""

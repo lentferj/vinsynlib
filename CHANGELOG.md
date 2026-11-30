@@ -158,6 +158,18 @@ device flows stay project-side, where the manufacturer put them.
   the consumer names and fills. Unwired, the screen renders exactly as
   before. (From the nanosyned adoption.)
 
+- **The browser's ui-state and import seams open up (`ui/library.py`).**
+  An optional `ui_state_settings=` hands the screen the consumer's own
+  `Settings`, so the two preview toggles persist in the application's
+  ui-state file under its name instead of earning a second file stamped
+  with the library's — the owner guard stays the truth either way; and
+  `import_source` may return `None` to signal a modal of its own (a file
+  picker, a bank choice), delivering the outcome later through the new
+  public `stage_import(rows)` / `stage_import(error=…)` / `stage_import()`
+  (cancel), so the screen says it is waiting instead of the wrong
+  "nothing to import". The synchronous shape is unchanged. (From the
+  nanosyned adoption.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the
