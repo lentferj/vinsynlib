@@ -88,8 +88,11 @@ sounds), and taking the whole body would hand the native bytes to a codec
 that cannot read them. So a banked body that is neither a pure stream nor
 frame-free native data is scanned with :func:`split_frames`' verdict
 discipline and its *complete* frames -- and only those -- become that
-FORM's bank payload, exactly as a pure stream would have been handed over;
-the non-frame bytes are not payload and are accounted for only in
+FORM's bank payload, exactly as a pure stream would have been handed over
+(an ``F0 F7`` empty frame is complete and well-formed, merely
+zero-length, so the scan keeps it where the pure-stream path would have
+kept it too, and a body whose only frames are empty ones is scanned, not
+native); the non-frame bytes are not payload and are accounted for only in
 :attr:`SqsFile.mixed_bodies`. The scan finds frames, it never
 manufactures one: a body with no complete ``F0``…``F7`` in it is still
 native, and still refused the kwsed way, prefix and all -- the
@@ -146,7 +149,10 @@ class SqsUnsupported(ValueError):
     manufacture sounds that were never in the file, so the file is refused
     instead. A body that merely holds native bytes *around* complete
     ``F0``…``F7`` frames is not this refusal -- its frames are its bank's
-    payload and its non-frame bytes are counted, not kept. A listed-dialect
+    payload and its non-frame bytes are counted, not kept. An ``F0 F7``
+    counts as a complete frame there: structurally whole, merely
+    zero-length, and the pure-stream path keeps it too, so a body whose
+    only frames are empty ones is scanned, not native. A listed-dialect
     container never raises it -- its scan has no native-body concept, and a
     container with nothing frame-shaped reads as empty.
     """
@@ -183,8 +189,10 @@ class SqsFile:
     messages: a caller reporting what a file held should be able to say that
     something was left on the table. ``mixed_bodies`` counts the third kind
     the qesence-era files exposed: a banked body holding MidiQuest-native
-    bytes *around* complete ``F0``…``F7`` frames. Its frames are the bank's
-    payload; the non-frame bytes are not payload and are not kept -- they
+    bytes *around* complete ``F0``…``F7`` frames (empty frames included,
+    as the pure-stream and listed paths keep them). Its frames are the
+    bank's payload; the non-frame bytes are not payload and are not kept --
+    they
     are accounted for only by this count, which is why the count exists.
     The listed dialect has no body concept and always reports 0.
     ``dropped`` counts the listed dialect's dangling
@@ -387,13 +395,18 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
                 # Neither a pure stream nor frame-free native data: the
                 # qesence-era writer embeds complete frames inside native
                 # bytes. Scan with the banked discipline's own verdict
-                # rules and take complete frames only -- an incomplete
-                # remainder stays with the non-frame bytes, which are not
-                # payload and are accounted for only by the count.
+                # rules and take the frames the writer finished -- an
+                # incomplete remainder stays with the non-frame bytes,
+                # which are not payload and are accounted for only by the
+                # count. An F0 F7 is one of the finished ones: it is
+                # structurally whole, merely zero-length, and the
+                # pure-stream path keeps it (the whole body is payload
+                # there), so the scan keeps it too -- a body whose only
+                # frames are empty ones is scanned, not native.
                 complete = [
                     frame.data
                     for frame in split_frames(body).frames
-                    if frame.error == ""
+                    if frame.error != UNTERMINATED_FRAME
                 ]
                 if complete:
                     payload = b"".join(complete)

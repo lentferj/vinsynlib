@@ -296,6 +296,18 @@ device flows stay project-side, where the manufacturer put them.
   keep-or-revert question offered (the store said no; the ledger is
   stated, not renegotiated). (From the review.)
 
+- **The mixed-body scan keeps the empty frame, like both paths around it
+  (`sysex.py`).** A mixed banked body excluded an `F0 F7` from its bank
+  payload because the empty-frame verdict is not an empty `error`, while
+  the same bytes starting with `F0` kept it whole (the pure-stream path
+  hands the body over verbatim) and the listed dialect's scan kept it in
+  its banks. An empty frame is structurally complete, merely zero-length
+  -- evidence the writer wrote -- so the mixed scan now excludes only the
+  unterminated verdict, the same filter the listed path spans by, and a
+  body whose only frames are empty ones is scanned (its bank is those
+  frames) rather than refused as MidiQuest-native. The refusal still
+  means what it meant: no frame at all in the body. (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

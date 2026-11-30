@@ -311,15 +311,42 @@ def test_a_mixed_banked_body_beside_a_native_body_counts_honestly() -> None:
 
 
 def test_a_mixed_banked_body_keeps_no_verdict_frame() -> None:
-    # The scan takes complete frames only: an incomplete tail is a
-    # verdict, not a frame, so it stays with the native bytes it belongs
-    # to -- the bank carries what the writer finished.
+    # An incomplete tail is the one verdict the scan excludes: the bank
+    # carries what the writer finished, and the remains stay with the
+    # native bytes they belong to.
     dangling = b"\xf0\x00\x00\x0e\x0e\x00\x01"
     mixed = _NATIVE_PREFIX + _program(0) + dangling
     sqs = sysex.read_sqs_bytes(_banked(mixed))
     assert sqs.banks == [_program(0)]
     assert sqs.stream == _program(0)
     assert sqs.mixed_bodies == 1
+
+
+def test_the_mixed_body_scan_keeps_the_stream_paths_empty_frame() -> None:
+    # The two paths must agree on the same bytes: a body starting F0 is
+    # handed over whole -- empty frames and all -- so the same F0 F7
+    # behind native bytes is evidence the writer wrote, and the scan
+    # keeps it too.
+    program = _program(0)
+    stream_file = sysex.read_sqs_bytes(_banked(b"\xf0\xf7" + program))
+    mixed = _NATIVE_PREFIX + b"\xf0\xf7" + program + _NATIVE_SUFFIX
+    mixed_file = sysex.read_sqs_bytes(_banked(mixed))
+    assert stream_file.banks == [b"\xf0\xf7" + program]
+    assert mixed_file.banks == stream_file.banks
+    assert mixed_file.mixed_bodies == 1
+    assert mixed_file.native_bodies == 0
+
+
+def test_a_mixed_body_of_only_empty_frames_is_scanned_not_native() -> None:
+    # Empty frames are frames: the writer wrote them, so a body holding
+    # nothing but them behind native bytes is scanned -- its frames are
+    # the bank's payload -- not refused the kwsed native way.
+    mixed = _NATIVE_PREFIX + b"\xf0\xf7" + _NATIVE_SUFFIX
+    sqs = sysex.read_sqs_bytes(_banked(mixed))
+    assert sqs.banks == [b"\xf0\xf7"]
+    assert sqs.stream == b"\xf0\xf7"
+    assert sqs.mixed_bodies == 1
+    assert sqs.native_bodies == 0
 
 
 def test_a_pure_stream_banked_body_is_not_frame_scanned() -> None:
