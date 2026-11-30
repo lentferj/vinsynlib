@@ -258,6 +258,18 @@ device flows stay project-side, where the manufacturer put them.
   because the two spellings of "broken" cannot be told apart at the
   call and a note is a segment, never a crash. (From the review.)
 
+- **The dedupe walk's closing line tells the truth (`ui/library.py`).**
+  A group was counted as cleaned even when the store had refused every
+  one of its discards, and a group whose tiers failed to compute —
+  digest drift after a migration, say — was presented anyway, its rows
+  confirmable for discarding on no tier information at all. A group now
+  counts as cleaned only when at least one discard landed; a confirmed
+  group whose every discard was refused is named as refused in the
+  closing line rather than counted, and an untierable group is refused
+  whole, never presented — the cause named on the status line at the
+  refusal and beside the count in the closing line — while the walk
+  carries on with the next group. (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

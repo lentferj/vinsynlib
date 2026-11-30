@@ -1664,7 +1664,13 @@ class LibraryScreen(ModalScreen[None]):
         the cleaning and erase keys. The second press starts the walk. Each
         group gets its own danger confirmation -- a denial leaves the whole
         group alone -- and the survivor is kept by merging every other row
-        into it with :meth:`SyxLibrary.discard`'s annotation rule.
+        into it with :meth:`SyxLibrary.discard`'s annotation rule. A group
+        whose tiers cannot be computed is refused whole, never presented:
+        confirming discards without tiers would be a guess about the sound,
+        and the walk carries on with the next group. A group counts as
+        cleaned only when at least one of its discards lands; the closing
+        line names refused and untiered groups instead of counting them as
+        cleaned.
         """
         if self._refuse_if_busy():
             return
@@ -1695,22 +1701,90 @@ class LibraryScreen(ModalScreen[None]):
         self._chain_live = True
         discarded = 0
         cleaned = 0
+        refused_groups = 0
+        tier_failures: list[str] = []
 
         def live() -> bool:
             """Whether the walk that opened this callback still owns us."""
             return self._dedupe_token is token
 
         def finish() -> None:
-            """Release the screen and report the walk's two counts."""
+            """Release the screen and report the walk's counts.
+
+            Only groups with at least one landed discard count as cleaned.
+            A confirmed group whose every discard the store refused is
+            named as refused, and every untiered group is named with its
+            cause, so the closing line never reads a refusal as a cleaning.
+            """
             if not live():
                 return
             self._dedupe_token = None
             self._import_token = None
             self._chain_live = False
-            self._say(f"cleaned: {discarded} discarded in {cleaned} groups")
+            line = f"cleaned: {discarded} discarded in {cleaned} groups"
+            if refused_groups:
+                line += f"; discards refused in {refused_groups} group(s)"
+            if tier_failures:
+                line += (
+                    f"; tiering failed in {len(tier_failures)} group(s): "
+                    + "; ".join(tier_failures)
+                )
+            self._say(line)
+
+        def skip_untiered(best: Any, cause: str) -> None:
+            """Refuse one group whole because its tiers cannot be computed.
+
+            Confirming discards without tiers would be a guess about the
+            sound, so the group is never presented: the refusal is named
+            on the status line now and in the closing line later, and the
+            caller hands the walk on to the next group.
+            """
+            named = f"row {best.id} '{_literal(best.name)}'"
+            tier_failures.append(f"{named}: {cause}")
+            self._say(
+                f"duplicate group at {named} skipped: tiering failed: {cause}",
+                refused=True,
+            )
+
+        def tiers_for(group: Any) -> list[tuple[Any, str]] | None:
+            """The group's tier pairs, or ``None`` when tiering is refused.
+
+            Tiers come from the stored rows, not the group's digest: the
+            detail line says how unlike the survivor each row is. Without
+            them the discards would be confirmed on unknown tiering, so a
+            group that cannot be tiered is refused whole, never presented,
+            and the caller hands the walk on to the next group.
+            """
+            codec = getattr(self._library, "codec", None)
+            if codec is None:
+                skip_untiered(group.best, "no codec to tier with")
+                return None
+            try:
+                return list(group.with_tiers(codec))
+            except (KeyError, ValueError) as exc:
+                skip_untiered(group.best, _literal(exc))
+                return None
+
+        def merge_others(best: Any, pairs: list[tuple[Any, str]]) -> int:
+            """Discard every other row into the survivor; how many landed.
+
+            A discard the store refuses is skipped, not fatal: each merge
+            stands on its own, and a group nothing landed for is named in
+            the closing line instead of counted as cleaned.
+            """
+            nonlocal discarded
+            merged = 0
+            for row, _tier in pairs[1:]:
+                try:
+                    self._library.discard(row.id, merge_into=best.id)
+                except (KeyError, ValueError):
+                    continue
+                discarded += 1
+                merged += 1
+            return merged
 
         def process(index: int) -> None:
-            """Confirm one group, then hand on to the next."""
+            """Refuse or confirm one group, then hand on to the next."""
             if not live():
                 return
             if index >= len(groups):
@@ -1719,13 +1793,10 @@ class LibraryScreen(ModalScreen[None]):
             group = groups[index]
             best = group.best
             count = len(group.others)
-            # Tiers come from the stored rows, not the group's digest: the
-            # detail line says how unlike the survivor each row is.
-            codec = getattr(self._library, "codec", None)
-            pairs: list[tuple[Any, str]] = [(best, "full")]
-            if codec is not None:
-                with contextlib.suppress(ValueError):
-                    pairs = list(group.with_tiers(codec))
+            pairs = tiers_for(group)
+            if pairs is None:
+                process(index + 1)
+                return
             details = "; ".join(
                 f"row {row.id} '{_literal(row.name)}': "
                 f"{TIER_TEXT.get(tier, tier)}"
@@ -1741,15 +1812,12 @@ class LibraryScreen(ModalScreen[None]):
             def decided(answer: bool | None) -> None:
                 if not live():
                     return
-                nonlocal discarded, cleaned
+                nonlocal cleaned, refused_groups
                 if answer:
-                    for row, _tier in pairs[1:]:
-                        try:
-                            self._library.discard(row.id, merge_into=best.id)
-                        except (KeyError, ValueError):
-                            continue
-                        discarded += 1
-                    cleaned += 1
+                    if merge_others(best, pairs):
+                        cleaned += 1
+                    else:
+                        refused_groups += 1
                 # One refill per group, whether it was cleaned or skipped.
                 self._refill_keeping_place()
                 process(index + 1)

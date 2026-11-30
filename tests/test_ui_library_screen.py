@@ -1638,6 +1638,165 @@ async def test_d_denial_skips_the_group() -> None:
         assert screen.chain_live is False
 
 
+async def test_d_a_group_whose_discards_are_all_refused_is_not_counted_cleaned(
+    monkeypatch: Any,
+) -> None:
+    store = _dedupe_store()
+
+    def refuse(record_id: int, *, merge_into: int | None = None) -> None:
+        raise ValueError(f"cannot merge record {record_id}")
+
+    monkeypatch.setattr(store, "discard", refuse)
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        await pilot.press("D")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert app.last_status == (
+            "cleaned: 0 discarded in 0 groups; discards refused in 1 group(s)"
+        )
+        assert screen.chain_live is False
+
+
+async def test_d_a_group_with_a_landed_discard_still_counts_as_cleaned(
+    monkeypatch: Any,
+) -> None:
+    store = _dedupe_store()
+    original = store.discard
+
+    def refuse_row_two(
+        record_id: int, *, merge_into: int | None = None
+    ) -> None:
+        if record_id == 2:
+            raise ValueError(f"cannot merge record {record_id}")
+        original(record_id, merge_into=merge_into)
+
+    monkeypatch.setattr(store, "discard", refuse_row_two)
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        await pilot.press("D")
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert [row.id for row in store.list_records()] == [1, 2]
+        assert app.last_status == "cleaned: 1 discarded in 1 groups"
+        assert screen.chain_live is False
+
+
+class KindlessCodec(ImportCodec):
+    """The import masks with no kind declared, so nothing can be resolved."""
+
+    kinds = {}
+
+
+async def test_d_an_untierable_group_is_refused_not_presented() -> None:
+    store = _dedupe_store()
+    store.codec = KindlessCodec()
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        assert app.last_status == (
+            "1 duplicate groups; D again to clean, E to erase rows"
+        )
+        await pilot.press("D")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert app.last_status == (
+            "cleaned: 0 discarded in 0 groups; "
+            "tiering failed in 1 group(s): "
+            "row 1 'Best': cannot resolve a kind for a 6-byte record "
+            "(0 kinds match)"
+        )
+        assert screen.chain_live is False
+
+
+class TwoWidthCodec(ImportCodec):
+    """The import masks over a five-byte patch and a six-byte program."""
+
+    kinds = {
+        "patch": KindSpec("patch", 5),
+        "program": KindSpec("program", 6),
+    }
+
+
+class ProgramOnlyCodec(TwoWidthCodec):
+    """The same masks, with only the six-byte kind left declared."""
+
+    kinds = {"program": KindSpec("program", 6)}
+
+
+def _two_group_store() -> SyxLibrary:
+    """A patch pair and a program pair: two duplicate groups, two widths."""
+    store = SyxLibrary(":memory:", codec=TwoWidthCodec())
+    store.insert_record(
+        b"AB\x01\x02\x03", kind="patch", name="Best", rating=3, favourite=True
+    )
+    store.insert_record(b"AB\x01\x09\x03", kind="patch", name="Twin")
+    store.insert_record(
+        b"EF\x01\x02\x03\x00", kind="program", name="Song", rating=3
+    )
+    store.insert_record(b"EF\x01\x09\x08\x00", kind="program", name="Take")
+    return store
+
+
+async def test_d_an_untierable_group_is_skipped_walk_carries_on() -> None:
+    store = _two_group_store()
+    store.codec = ProgramOnlyCodec()
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        assert app.last_status == (
+            "2 duplicate groups; D again to clean, E to erase rows"
+        )
+        await pilot.press("D")
+        await pilot.pause()
+        # The patch group is refused with its cause, and the program group
+        # is presented as usual: the walk carried on past the refusal.
+        assert "tiering failed" in app.last_status
+        assert "row 1 'Best'" in app.last_status
+        assert "cannot resolve a kind" in app.last_status
+        assert app.last_status_refused is True
+        modal = cast(ConfirmScreen, pilot.app.screen)
+        prompt = str(modal.query_one("#confirm-prompt").render())
+        assert "Keep row 3 'Song', discard 1 duplicate(s)?" in prompt
+        assert TIER_TEXT["fx-only"] in prompt
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert [row.id for row in store.list_records()] == [1, 2, 3]
+        assert app.last_status == (
+            "cleaned: 1 discarded in 1 groups; "
+            "tiering failed in 1 group(s): "
+            "row 1 'Best': cannot resolve a kind for a 5-byte record "
+            "(0 kinds match)"
+        )
+        assert screen.chain_live is False
+
+
 async def test_d_reports_no_duplicates() -> None:
     screen = LibraryScreen(_import_store())
     async with CallbackApp().run_test() as pilot:
