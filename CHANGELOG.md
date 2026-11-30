@@ -139,6 +139,25 @@ device flows stay project-side, where the manufacturer put them.
   failed audition after a verified load names its reason from
   `PreviewResult.detail`. (From the nanosyned adoption.)
 
+- **The browser refuses a search that does not compile (`ui/library.py`).**
+  `action_search` compiles the needle with the store's exact spelling
+  before committing it — an invalid pattern is a refused status line
+  carrying the store's one-line message, the previous search stays in
+  force and the table is not refilled, where before the store's
+  `ValueError` escaped the refill rebuild inside the dismiss callback and
+  took the screen down. (From the nanosyned adoption.)
+
+- **The browser gains a per-row display seam (`ui/library.py`).** Facts
+  the store's columns do not carry — nanosyned's output-routing column
+  and its digest prefixes — are the consumer's to derive from the record
+  bytes: an optional `row_note(record)` renders its own markup segment at
+  the end of the detail line and, in a duplicate prompt, appends beside
+  the tier (a two-argument `row_note(record, match)` also receives the
+  match, so a pair fact such as "output routing differs" has an outlet);
+  an optional `extra_column=("out", cell)` is one trailing table column
+  the consumer names and fills. Unwired, the screen renders exactly as
+  before. (From the nanosyned adoption.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

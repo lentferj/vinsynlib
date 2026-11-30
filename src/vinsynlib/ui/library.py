@@ -37,7 +37,9 @@ the screen here beside the contracts it hands off to.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -326,25 +328,6 @@ def dry_run_import(
     return result
 
 
-def _duplicate_prompt(number: int, row: SourceRow, match: Any) -> str:
-    """One per-hit question: the incoming row, the hit and why it hit.
-
-    The number is the source slot when the project gave one, otherwise the
-    row's place in this import. Stating both names is what makes a rename
-    visible: a sound-only match with a different label is still a choice
-    the user should make knowingly.
-    """
-    tier_text = TIER_TEXT.get(match.tier, match.tier)
-    if match.names_differ:
-        tier_text += "; names differ"
-    slot = row.slot if row.slot is not None else number
-    return (
-        f"Keep row {slot} '{_literal(row.name)}'? "
-        f"matches row {match.row.id} '{_literal(match.row.name)}': "
-        f"{tier_text} · q/esc stops the import"
-    )
-
-
 def _literal(text: Any) -> str:
     """Stored text as markup that renders as itself, never as a tag."""
     return markup_escape(str(text))
@@ -372,6 +355,49 @@ def _added_text(record: Any) -> str:
     if not record.imported_at:
         return ""
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(record.imported_at))
+
+
+def _search_refusal(needle: str) -> str | None:
+    """The family's one-line refusal for a search that does not compile.
+
+    The screen compiles with the store's exact spelling -- ``re.compile(
+    needle, re.IGNORECASE)``, the one :meth:`SyxLibrary.list_records`
+    runs -- so a pattern the screen admits is one the store admits too.
+    The two spellings must not drift: the store's compiler is the
+    authority, and if its spelling ever changes this helper changes with
+    it, or a search the screen accepted would be refused by the very
+    refill it commits to.
+    """
+    try:
+        re.compile(needle, re.IGNORECASE)
+    except re.error as exc:
+        return f"{needle!r} is not a valid regular expression: {exc}"
+    return None
+
+
+#: A row-note seam spelled for the duplicate match takes the record and
+#: the match; anything fewer is the record alone.
+_NOTE_RECORD_AND_MATCH = 2
+
+
+def _wants_match(note: Callable[..., str] | None) -> bool:
+    """Whether a row-note seam is spelled to take the duplicate match too.
+
+    The seam has two honest spellings: ``note(record)`` for a fact about
+    one row's bytes, and ``note(record, match)`` when the consumer also
+    renders a pair fact a duplicate carries. The spelling is read once,
+    at construction, from the callable's own signature -- calling with a
+    second argument the consumer did not declare would raise, and a
+    guess at call time would turn that raise into a swallowed one. An
+    unwired seam is not a spelling at all.
+    """
+    if note is None:
+        return False
+    try:
+        parameters = inspect.signature(note).parameters
+        return len(parameters) >= _NOTE_RECORD_AND_MATCH
+    except (TypeError, ValueError):
+        return False
 
 
 def _coerce_library(value: Any) -> Any:
@@ -505,6 +531,8 @@ class LibraryScreen(ModalScreen[None]):
         capture_source: CaptureSource | None = None,
         import_source: Callable[[], list[SourceRow]] | None = None,
         ui_state_path: str | None = None,
+        row_note: Callable[..., str] | None = None,
+        extra_column: tuple[str, Callable[[Any], str]] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -519,6 +547,19 @@ class LibraryScreen(ModalScreen[None]):
         # guess at a file dialog of our own.
         self._import_source = import_source
         self._ui_state_path = ui_state_path
+        # Display facts the store does not carry -- hardware-derived things
+        # such as an output-routing state or a digest prefix -- are the
+        # consumer's to derive from the record bytes, through two optional
+        # seams. ``row_note`` is the consumer's markup, rendered as its own
+        # detail segment and, when the note is spelled for a match, beside
+        # a duplicate prompt's tier. ``extra_column`` is one trailing table
+        # column as (header, cell): the header is plain text, the cell the
+        # consumer's markup over the record. Both render raw, because the
+        # colouring is the consumer's decision; unwired, the screen is
+        # exactly the shared default.
+        self._row_note = row_note
+        self._row_note_takes_match = _wants_match(row_note)
+        self._extra_column = extra_column
         self._rows: list[Any] = []
         self._display: dict[int, str] = {}
         # The view is a question about the rows, not a mutation of them: all
@@ -574,6 +615,11 @@ class LibraryScreen(ModalScreen[None]):
             table.add_column("source", key="source")
             table.add_column("slot", key="slot")
             table.add_column("added", key="added")
+            if self._extra_column is not None:
+                # The consumer's own trailing column: named by the
+                # consumer, filled per row from the record bytes.
+                header, _render = self._extra_column
+                table.add_column(_literal(header), key="extra")
             yield table
             yield Static("", id="library-detail")
             yield Static("", id="library-status")
@@ -673,7 +719,7 @@ class LibraryScreen(ModalScreen[None]):
             slot = (
                 "" if record.source_slot is None else str(record.source_slot)
             )
-            table.add_row(
+            cells: list[str] = [
                 str(record.id),
                 _literal(name),
                 self._rating_cell(record),
@@ -682,8 +728,10 @@ class LibraryScreen(ModalScreen[None]):
                 _literal(record.source_kind or "-"),
                 slot,
                 added,
-                key=str(record.id),
-            )
+            ]
+            if self._extra_column is not None:
+                cells.append(str(self._extra_column[1](record)))
+            table.add_row(*cells, key=str(record.id))
 
         target_row = old_row
         if cursor_id is not None:
@@ -723,6 +771,22 @@ class LibraryScreen(ModalScreen[None]):
             "[b]Sysex library[/b] — " + " · ".join(parts)
         )
 
+    def _row_note_text(self, record: Any, match: Any = None) -> str:
+        """The consumer's note for one record, or ``""`` when unwired.
+
+        The note is the consumer's markup, not the library's: the record's
+        bytes are where hardware facts live -- an output-routing state, a
+        digest prefix -- and the screen only gives them an outlet. In the
+        two-argument spelling the match is the duplicate being asked about
+        and ``None`` where there is none.
+        """
+        note = self._row_note
+        if note is None:
+            return ""
+        if self._row_note_takes_match:
+            return str(note(record, match))
+        return str(note(record))
+
     def _update_detail(self) -> None:
         """Show the highlighted record's provenance below the table."""
         detail = self.query_one("#library-detail", Static)
@@ -751,6 +815,9 @@ class LibraryScreen(ModalScreen[None]):
                 f"note {_literal(record.note or '-')}",
             )
         )
+        note = self._row_note_text(record)
+        if note:
+            parts.append(note)
         detail.update(" · ".join(parts))
 
     def on_data_table_row_highlighted(
@@ -900,7 +967,14 @@ class LibraryScreen(ModalScreen[None]):
         self.app.push_screen(PromptScreen("Note:", record.note), done)
 
     def action_search(self) -> None:
-        """Narrow by name (``/``); an empty prompt clears the search."""
+        """Narrow by name (``/``); an empty prompt clears the search.
+
+        A pattern that does not compile is refused before it is committed:
+        the refill it would commit runs the store's own compiler, and a
+        ``ValueError`` escaping that -- from inside this dismiss callback
+        -- would take the screen down, so the old search stays in force
+        and the refusal is the last thing shown.
+        """
         if self._refuse_if_busy():
             return
 
@@ -910,6 +984,14 @@ class LibraryScreen(ModalScreen[None]):
             if self._refuse_if_busy():
                 return
             needle = text.strip()
+            refusal = _search_refusal(needle)
+            if refusal is not None:
+                # Refuse before committing: the old search stays in force,
+                # nothing is refilled, and the screen -- whose dismiss
+                # callback this is -- stays up, the way a send handler's
+                # refusal is rendered instead of escaping.
+                self._say(_literal(refusal), refused=True)
+                return
             self._search = needle
             self._refill_keeping_place()
             self._say(
@@ -971,6 +1053,33 @@ class LibraryScreen(ModalScreen[None]):
     action_sort_cycle = action_cycle_sort
 
     # --- import chain -------------------------------------------------------
+
+    def _duplicate_prompt(
+        self, number: int, row: SourceRow, match: Any
+    ) -> str:
+        """One per-hit question: the incoming row, the hit and why it hit.
+
+        The number is the source slot when the project gave one, otherwise
+        the row's place in this import. Stating both names is what makes a
+        rename visible: a sound-only match with a different label is still
+        a choice the user should make knowingly. A wired ``row_note`` seam
+        appends the consumer's display facts about the row under question
+        -- the incoming record's bytes, and the match itself in the
+        two-argument spelling -- because a tier the store computes cannot
+        name a hardware fact such as an output-routing difference.
+        """
+        tier_text = TIER_TEXT.get(match.tier, match.tier)
+        if match.names_differ:
+            tier_text += "; names differ"
+        note = self._row_note_text(row.record, match)
+        if note:
+            tier_text += f"; {note}"
+        slot = row.slot if row.slot is not None else number
+        return (
+            f"Keep row {slot} '{_literal(row.name)}'? "
+            f"matches row {match.row.id} '{_literal(match.row.name)}': "
+            f"{tier_text} · q/esc stops the import"
+        )
 
     def _choose_policy(
         self,
@@ -1211,7 +1320,7 @@ class LibraryScreen(ModalScreen[None]):
                 if hits is not None and hit < len(hits):
                     match = hits[hit]
                     screen = _ImportConfirmScreen(
-                        _duplicate_prompt(index + 1, row, match)
+                        self._duplicate_prompt(index + 1, row, match)
                     )
 
                     def on_answer(

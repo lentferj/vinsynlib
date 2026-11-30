@@ -189,6 +189,64 @@ async def test_refill_keeps_the_highlighted_record() -> None:
     assert "name Patch #2" in detail
 
 
+# --- the consumer's per-row display seams ------------------------------------
+
+
+async def test_row_note_is_a_detail_segment_when_wired() -> None:
+    screen = LibraryScreen(
+        _store(),
+        favorites=favorites,
+        row_note=lambda record: f"out {record.source_slot}",
+    )
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        table = screen.query_one("#library-table", DataTable)
+        assert table.row_count == 3  # the table itself is untouched
+        detail = str(screen.query_one("#library-detail", Static).render())
+    assert "out 1" in detail
+
+
+async def test_the_detail_line_has_no_note_segment_without_the_seam() -> None:
+    screen = LibraryScreen(_store(), favorites=favorites)
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        detail = str(screen.query_one("#library-detail", Static).render())
+    assert "out " not in detail
+
+
+async def test_extra_column_is_the_consumer_s_trailing_column() -> None:
+    screen = LibraryScreen(
+        _store(),
+        favorites=favorites,
+        extra_column=(
+            "out",
+            lambda record: (
+                "[red]aux/off[/red]"
+                if record.source_kind == "bank"
+                else "main"
+            ),
+        ),
+    )
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        table = screen.query_one("#library-table", DataTable)
+        assert "extra" in table.columns
+        assert table.get_cell("2", "extra") == "[red]aux/off[/red]"
+        assert table.get_cell("3", "extra") == "main"
+
+
+async def test_no_extra_column_without_the_seam() -> None:
+    screen = LibraryScreen(_store(), favorites=favorites)
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        table = screen.query_one("#library-table", DataTable)
+        assert "extra" not in table.columns
+
+
 # --- closing ----------------------------------------------------------------
 
 
@@ -335,6 +393,46 @@ async def test_slash_narrows_by_name_and_clears_on_empty() -> None:
         assert table.row_count == 3
         assert screen._search == ""
         assert "search cleared" in app.last_status
+
+
+async def test_slash_refuses_a_pattern_that_does_not_compile() -> None:
+    screen = LibraryScreen(_store(), favorites=favorites)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        table = screen.query_one("#library-table", DataTable)
+        await pilot.press("slash")
+        await pilot.pause()
+        field = pilot.app.screen.query_one(Input)
+        field.value = "oth"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert table.row_count == 1
+        await pilot.press("slash")
+        await pilot.pause()
+        field = pilot.app.screen.query_one(Input)
+        field.value = "(bad"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "not a valid regular expression" in app.last_status
+        assert app.last_status_refused is True
+        # The old search stays in force: nothing was committed, nothing
+        # refilled, and the screen is still up under the refusal.
+        assert screen._search == "oth"
+        assert table.row_count == 1
+        assert table.get_cell("3", "name") == "Other"
+        assert screen in pilot.app.screen_stack
+        await pilot.press("slash")
+        await pilot.pause()
+        field = pilot.app.screen.query_one(Input)
+        assert field.value == "oth"  # the refused one is not seeded
+        field.value = "other"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert table.row_count == 1
+        assert table.get_cell("3", "name") == "Other"
+        assert screen._search == "other"
 
 
 async def test_v_applies_rating_filter() -> None:
@@ -672,6 +770,50 @@ async def test_per_hit_yes_inserts_and_names_the_tier() -> None:
         assert store.count() == 3
         assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
         assert screen.chain_live is False
+
+
+async def test_row_note_speaks_in_the_duplicate_prompt() -> None:
+    store = _import_store()
+
+    def note(record: Any, match: Any = None) -> str:
+        return "output routing differs" if match is not None else "plain"
+
+    screen = LibraryScreen(
+        store, import_source=lambda: [FX_ONLY, FRESH], row_note=note
+    )
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        modal = cast(ConfirmScreen, pilot.app.screen)
+        assert isinstance(modal, ConfirmScreen)
+        prompt = str(modal.query_one("#confirm-prompt").render())
+        assert "output routing differs" in prompt
+        assert "q/esc stops the import" in prompt
+        await pilot.press("y")
+        await pilot.pause()
+        assert store.count() == 3
+        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+
+
+async def test_the_duplicate_prompt_has_no_note_without_the_seam() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FX_ONLY, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        modal = cast(ConfirmScreen, pilot.app.screen)
+        prompt = str(modal.query_one("#confirm-prompt").render())
+        assert "output routing differs" not in prompt
+        await pilot.press("y")
+        await pilot.pause()
+        assert store.count() == 3
+        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
 
 
 async def test_per_hit_no_discards_the_row() -> None:
