@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 from textual.app import App
+from textual.binding import Binding
 from textual.widgets import DataTable, Input, Static
 
 from vinsynlib import config, favorites
@@ -2158,3 +2159,132 @@ async def test_w_is_refused_without_a_gate() -> None:
         await pilot.pause()
         assert app.last_status == "no write gate"
         assert app.last_status_refused is True
+
+
+# --- the consumer subclass's public surface ----------------------------------
+
+
+class MainRouteScreen(LibraryScreen):
+    """A consumer's device key, spelled only through the public surface.
+
+    The shape nanosyned's one device key takes: a key the family does
+    not bind, a pass over the current view's rows, the writes through
+    the store, and a refill and status line to close. It reaches
+    nothing underscored -- that is the point under test.
+    """
+
+    BINDINGS: ClassVar[list[Any]] = [Binding("M", "main_route", "Main route")]
+
+    def action_main_route(self) -> None:
+        """Rewrite the current view's records to Main outputs (``M``)."""
+        if self.refuse_if_busy() is not None:
+            return
+        rows = self.current_rows()
+        if not rows:
+            self.say("no rows to rewrite")
+            return
+        changes = [
+            (row.id, b"ZZ\x01\x02\x03")
+            for row in rows
+            if bytes(row.record)[:2] != b"ZZ"
+        ]
+        if not changes:
+            self.say("all rows already route to Main")
+            return
+        for row_id, record in changes:
+            self.library.set_record(row_id, record)
+        self.refill_keeping_place()
+        self.say(f"rewrote {len(changes)} row(s) to Main outputs")
+
+
+async def test_a_consumer_subclass_drives_the_public_surface() -> None:
+    store = _store()
+    screen = MainRouteScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        # The store is the coerced one; the rows are the view's snapshot.
+        assert screen.library is store
+        rows = screen.current_rows()
+        assert isinstance(rows, tuple)
+        assert [row.id for row in rows] == [1, 2, 3]
+        # Under a live chain the refusal is rendered and its sentence
+        # returned; free, it says nothing and answers None.
+        busy = "busy — a chain is live; action refused"
+        screen._chain_live = True
+        assert screen.refuse_if_busy() == busy
+        assert app.last_status == busy
+        assert app.last_status_refused is True
+        screen._chain_live = False
+        assert screen.refuse_if_busy() is None
+        assert app.last_status == busy
+        # say() reports through the status line in both styles.
+        screen.say("device says hello", refused=True)
+        assert app.last_status == "device says hello"
+        assert app.last_status_refused is True
+        screen.say("device says hi")
+        assert app.last_status == "device says hi"
+        assert app.last_status_refused is False
+        # current_rows follows the view, search and rating filters, not
+        # the whole store.
+        await pilot.press("v")
+        await pilot.pause()
+        assert [row.id for row in screen.current_rows()] == [2]
+        await pilot.press("v")
+        await pilot.pause()
+        assert [row.id for row in screen.current_rows()] == [1, 3]
+        await pilot.press("v")
+        await pilot.pause()
+        assert [row.id for row in screen.current_rows()] == [1, 2, 3]
+        # The device key writes through the store, refills keeping the
+        # place, and reports through the status line.
+        table = screen.query_one("#library-table", DataTable)
+        table.move_cursor(row=1)
+        await pilot.pause()
+        await pilot.press("M")
+        await pilot.pause()
+        assert [store.get(row_id).name for row_id in (1, 2, 3)] == [
+            "ZZ",
+            "ZZ",
+            "ZZ",
+        ]
+        assert table.cursor_row == 1  # the refill kept the place
+        assert app.last_status == "rewrote 3 row(s) to Main outputs"
+        assert app.last_status_refused is False
+        # A second press finds nothing left to rewrite.
+        await pilot.press("M")
+        await pilot.pause()
+        assert app.last_status == "all rows already route to Main"
+
+
+async def test_the_public_surface_delegates_one_way_to_the_privates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _store()
+    screen = LibraryScreen(store)
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        # The privates are unchanged and still the implementation: the
+        # public spellings call them, never the other way round, so a
+        # subclass overriding a public accessor cannot break the base
+        # screen's own keys.
+        assert isinstance(screen._rows, list)
+        assert [row.id for row in screen._rows] == [1, 2, 3]
+        assert screen._library is store
+        assert screen._refuse_if_busy() is False
+
+        def not_public(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("a private called a public accessor")
+
+        monkeypatch.setattr(screen, "current_rows", not_public)
+        monkeypatch.setattr(screen, "say", not_public)
+        monkeypatch.setattr(screen, "refuse_if_busy", not_public)
+        monkeypatch.setattr(screen, "refill_keeping_place", not_public)
+        screen._say("the private's own line")
+        screen._refill_keeping_place()
+        assert str(screen.query_one("#library-status", Static).render()) == (
+            "the private's own line"
+        )
+        assert isinstance(screen._rows, list)

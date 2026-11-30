@@ -229,6 +229,18 @@ device flows stay project-side, where the manufacturer put them.
   a table the migration does not know is now refused before anything
   is written. (From the review.)
 
+- **A consumer subclass has a public surface on the browser
+  (`ui/library.py`).** The device-key subclass a consumer ships reached
+  five privates — the rows, the status line, the store, the busy
+  refusal and the place-keeping refill — and a library refactor of any
+  of them would have silently broken its one key. They now have
+  documented public spellings delegating one way to the unchanged
+  privates: `library` (the coerced store, readonly), `current_rows()`
+  (the view's rows as a snapshot tuple, because the live list is the
+  cursor arithmetic's own), `say(text, *, refused=False)`,
+  `refuse_if_busy()` (the refusal sentence, or `None` when free), and
+  `refill_keeping_place()`. (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

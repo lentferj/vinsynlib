@@ -120,6 +120,13 @@ KEY_HINTS: tuple[str, ...] = (
 #: ``ui_state_settings`` constructor seam.
 _UI_STATE_APP = "vinsynlib"
 
+#: The one-line busy refusal the screen's own keys render while an
+#: interactive chain owns it. It lives here rather than inside
+#: :meth:`LibraryScreen._refuse_if_busy` because the public
+#: :meth:`LibraryScreen.refuse_if_busy` returns the very sentence the
+#: private renders -- one spelling, so the two cannot drift.
+_BUSY_REFUSAL = "busy — a chain is live; action refused"
+
 #: The read-back matched the record byte for byte.
 PREVIEW_VERIFIED = "verified"
 #: The read-back differs only where the unit rewrites sample references.
@@ -643,6 +650,96 @@ class LibraryScreen(ModalScreen[None]):
         """Whether an interactive chain owns the screen right now."""
         return self._chain_live
 
+    # --- the consumer subclass's public surface ------------------------------
+    #
+    # A consumer screen subclasses this one to add its instrument's own
+    # keys -- a device action the family cannot guess at. The five
+    # spellings below are the whole of what such a subclass may reach:
+    # the store, the view's rows, the status line, the busy refusal and
+    # the place-keeping refill, each delegating one way to the private
+    # that serves the base screen's own keys with the same contract. A
+    # subclass that reaches past them reaches an underscore that may be
+    # refactored without notice; these are the ones the library promises.
+
+    @property
+    def library(self) -> Any:
+        """The store the screen reads and writes, as the consumer handed it.
+
+        The constructor accepts a store or a path; by the time any key
+        handler runs, both have been coerced into one open store, and
+        this is that object -- the very one every private helper uses,
+        handed over rather than re-derived. A device-key subclass
+        rewrites rows through it, exactly as the annotation keys write
+        through it. Readonly, because the store is coerced once at
+        construction and nothing may swap it under a live table; the
+        type stays duck-typed (anything with ``list_records``), so a
+        project-side store shaped like the library's counts.
+        """
+
+        return self._library
+
+    def current_rows(self) -> tuple[Any, ...]:
+        """The rows the current view shows, as a snapshot tuple.
+
+        This is the table's truth, not the store's: the selection after
+        the view, search and rating filters, in display order -- the
+        same rows a send banks. A device key acts on what the user can
+        see, and the user cannot see through a filter they set.
+
+        The shape is a copy, not the live list, and the reason is the
+        cursor: ``_rows`` is the list the cursor arithmetic indexes
+        into, so a subclass that spliced it would leave the highlighted
+        row pointing at a record the table no longer shows. The screen
+        replaces the list wholesale on every refill, so a snapshot held
+        across one is stale by construction -- read it, act on it, then
+        :meth:`refill_keeping_place`.
+        """
+
+        return tuple(self._rows)
+
+    def say(self, message: str, *, refused: bool = False) -> None:
+        """Report through the status line, as the screen's own keys do.
+
+        ``refused=True`` styles the line as a refusal -- the same bold
+        error styling the family's refusals carry -- and both shapes go
+        to the application's status channel as well as the screen's. A
+        subclass reports through this instead of writing the status
+        widget itself so the application hears what its key said, the
+        way it hears every other key.
+        """
+
+        self._say(message, refused=refused)
+
+    def refuse_if_busy(self) -> str | None:
+        """Refuse while a live chain owns the screen; the sentence if so.
+
+        An interactive chain -- import, capture, dedupe -- owns the
+        library until it finishes, and a device key must no more write
+        under it than the annotation keys do. While a chain is live the
+        refusal is rendered (refused styling, the application's status
+        channel) and its sentence is returned; ``None`` means the screen
+        is free and nothing was said. The sentence, not a bool, is the
+        answer because a subclass may want to show or log the reason
+        without re-reading the status line it just rendered.
+        """
+
+        return _BUSY_REFUSAL if self._refuse_if_busy() else None
+
+    def refill_keeping_place(self) -> None:
+        """Re-read the store and rebuild the table, keeping the cursor.
+
+        A subclass that writes rows through :attr:`library` ends its key
+        with this, not with its own table pokes: the refill re-reads
+        through the view, search and rating filters the screen has
+        committed to, follows the highlighted record id if it survived,
+        falls back honestly if it did not, and refreshes the detail
+        line and title beside the table. Once per key, not once per row
+        -- each refill is a full rebuild, which is why the import chain
+        throttles its own to every 25 inserts.
+        """
+
+        self._refill_keeping_place()
+
     def compose(self) -> ComposeResult:
         with Vertical(id="library-dialog"):
             yield Static("", id="library-title")
@@ -892,7 +989,7 @@ class LibraryScreen(ModalScreen[None]):
         opened before it started must not write when its callback lands.
         """
         if self._chain_live:
-            self._say("busy — a chain is live; action refused", refused=True)
+            self._say(_BUSY_REFUSAL, refused=True)
             return True
         return False
 
