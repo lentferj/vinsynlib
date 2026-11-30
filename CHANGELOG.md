@@ -194,7 +194,11 @@ device flows stay project-side, where the manufacturer put them.
   DOMNode's walk (without importing Textual: a class that never declared
   the flag inherits `True`, and the checks keep working on plain fakes),
   so `check_bindings` and `check_library_screen` read what the app's own
-  Pilot tests drive. (From the nanosyned adoption.)
+  Pilot tests drive. It also reads both spellings `BindingType` allows:
+  a consumer declaring `BINDINGS` as `("key", "action"[, "label"])`
+  tuples was silently skipped as unbound, though Textual unpacks the
+  tuple into a `Binding` and runs it all the same. (From the nanosyned
+  adoption.)
 
 - **The codec checks speak to record-dependent codecs (`devchecks.py`).**
   `check_codec` and `codec_masks_disjoint` asked the kind-only

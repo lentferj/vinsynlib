@@ -150,6 +150,20 @@ def _bindings_of(app: Any) -> dict[str, str]:
     declared ``_inherit_bindings`` inherits ``True``, a plain fake in a
     test keeps working, and a plain mixin's bindings are judged like any
     other.
+
+    Each entry of ``BINDINGS`` is read in both spellings ``BindingType``
+    allows -- a ``Binding`` object, or a tuple of two or three strings
+    (``key``, ``action``, an optional label Textual discards here) --
+    because ``Binding.make_bindings`` unpacks the tuple the same way, key
+    first and action second, and a consumer that declares the tuple
+    spelling runs it at runtime all the same. The key is read as
+    declared: Textual's further normalization in ``make_bindings``
+    (splitting a comma-spelled compound key, renaming a lone ``*`` to
+    ``asterisk``) is not replicated, for either spelling. Anything else a
+    consumer might put in ``BINDINGS`` -- a tuple of the wrong length, a
+    tuple of tuples -- is a ``BindingError`` Textual raises the moment
+    the app builds its own ``BindingsMap``, not something this check can
+    judge, and such entries are skipped rather than reported.
     """
     klass = app if isinstance(app, type) else type(app)
     out: dict[str, str] = {}
@@ -157,9 +171,15 @@ def _bindings_of(app: Any) -> dict[str, str]:
         if not getattr(base, "_inherit_bindings", True):
             out.clear()
         for binding in base.__dict__.get("BINDINGS", []) or []:
-            key = getattr(binding, "key", None)
-            action = getattr(binding, "action", None)
-            if key and isinstance(action, str):
+            if isinstance(binding, tuple):
+                if len(binding) not in (2, 3):
+                    continue
+                key = binding[0]
+                action = binding[1]
+            else:
+                key = getattr(binding, "key", None)
+                action = getattr(binding, "action", None)
+            if key and isinstance(key, str) and isinstance(action, str):
                 out[key] = action
     return out
 

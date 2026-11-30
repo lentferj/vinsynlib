@@ -321,6 +321,47 @@ def test_a_missing_key_is_reported_as_the_action_it_should_have() -> None:
     assert any("n is not bound" in p and "edit_note" in p for p in problems)
 
 
+class _TupleApp(_App):
+    # _App's bindings again, spelled the way Textual's BindingType also
+    # allows, one of them with the three-string label.
+    _inherit_bindings = False
+    BINDINGS: ClassVar[list[tuple[str, str] | tuple[str, str, str]]] = [
+        ("tab", "switch_pane"),
+        ("enter", "select_slot"),
+        ("r", "read_names"),
+        ("slash", "search", "Search"),
+        ("left_square_bracket", "channel_down"),
+        ("right_square_bracket", "channel_up"),
+        ("c", "pick_channel"),
+        ("f", "toggle_favorite"),
+        ("F", "cycle_favorites"),
+        ("t", "edit_tags"),
+        ("n", "edit_note"),
+        ("i", "device_info"),
+        ("question_mark", "help"),
+        ("q", "quit"),
+    ]
+
+
+def test_a_tool_spelling_its_bindings_as_tuples_reports_nothing() -> None:
+    """``BindingType`` also takes ``("key", "action"[, "label"])`` tuples.
+
+    Textual unpacks the tuple into a ``Binding`` before it runs it, so a
+    consumer that declares the tuple spelling is bound exactly as one
+    declaring ``Binding`` objects, and the checks must read both or the
+    tuple spelling is one big false positive.
+    """
+    assert conformance.check_bindings(_TupleApp) == []
+
+
+def test_a_missing_key_is_caught_in_the_tuple_spelling_too() -> None:
+    class Missing(_TupleApp):
+        BINDINGS = [b for b in _TupleApp.BINDINGS if b[0] != "n"]
+
+    problems = conformance.check_bindings(Missing)
+    assert any("n is not bound" in p and "edit_note" in p for p in problems)
+
+
 def test_a_reworded_flag_help_is_reported_with_both_wordings() -> None:
     parser = argparse.ArgumentParser(prog="x5cli")
     parser.add_argument("--port", help="the port")
