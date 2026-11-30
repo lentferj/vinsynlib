@@ -219,6 +219,16 @@ device flows stay project-side, where the manufacturer put them.
   way, and the dropped-leading-`F0` repair keeps its first-byte guard.
   (From the nanosyned adoption.)
 
+- **The fence keeps its no-write promise for a remap-shaped file at an
+  unknown version (`syxdb.py`).** A file carrying nanosyned's
+  `remap_digest` but stamped `user_version` 0 slipped past every
+  recognition branch into the fresh-file path, where the schema script
+  wrote what it managed onto the foreign table in autocommit and then
+  died on the `extra_digest` column that was not there. The shape
+  marker is the reader and the version number picks the migration, so
+  a table the migration does not know is now refused before anything
+  is written. (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

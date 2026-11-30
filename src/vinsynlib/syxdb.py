@@ -1090,6 +1090,20 @@ class SyxLibrary:
         instrument's codec, which a migration has none of. Renaming the
         shape would carry the old digests under the new name, so the
         refusal stands.
+
+        The version can also say nothing at all. A fresh file is empty,
+        so a zero stamp over a ``records`` table is not a fresh file --
+        it is somebody's table this build did not write, nanosyned's
+        remap shape being the case that exists in the wild. Refusing it
+        is the shape rule the rest of this fence already runs, applied
+        where the number alone would mislead: the marker column is the
+        reader and the version number picks the migration, so a table
+        the migration does not know is refused before anything is
+        written. The fresh-file script is what makes the refusal
+        necessary rather than tidy: it runs statement by statement in
+        autocommit, so over a foreign table it would leave whatever it
+        managed first committed on the file before dying on a column
+        that is not there.
         """
         row = self._db.execute("PRAGMA user_version").fetchone()
         current = int(row[0]) if row is not None else 0
@@ -1120,6 +1134,29 @@ class SyxLibrary:
                 f"not recognise as an older shape of its own (it writes "
                 f"{SCHEMA_VERSION}). Backfill migrations arrive with the "
                 "adopters; refusing to guess what the old file wrote."
+            )
+        if columns and "extra_digest" not in columns:
+            # A versionless file over a table this build did not write.
+            # Every branch above has had its say: the number is not
+            # ahead of this build's and not one of the older shapes it
+            # refuses by number, so 0 is all it says -- and 0 is what a
+            # stamp-less file carries. The columns are the reader here:
+            # a table without this build's marker gets the refusal, not
+            # a schema script written over it.
+            if "remap_digest" in columns:
+                shape = (
+                    "remap_digest, nanosyned's own marker, stands where "
+                    "extra_digest would"
+                )
+            else:
+                shape = "its columns are not this build's"
+            raise RuntimeError(
+                f"{self.path} has a records table but no schema stamp "
+                f"(user_version 0): {shape}. This build writes schema "
+                f"{SCHEMA_VERSION} and migrates the remap shape at "
+                f"{_NANOSYNED_SCHEMA_VERSION}; this numbering is not one "
+                "it knows. Refusing to touch the file rather than write "
+                "schema over it."
             )
         self._db.script(_SCHEMA)
         self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

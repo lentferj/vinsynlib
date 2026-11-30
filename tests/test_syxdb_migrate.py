@@ -581,6 +581,81 @@ def test_a_v1_file_without_the_shared_marker_is_refused(
     assert _version_of(path) == 1
 
 
+def test_a_versionless_remap_shaped_file_is_refused_untouched(
+    tmp_path: Path,
+) -> None:
+    """nanosyned's shape with the stamp missing: refused, not half-written.
+
+    The shape marker is what recognises the file, and the version number
+    picks the migration -- so a file carrying ``remap_digest`` at
+    ``user_version`` 0 is nanosyned's shape at a numbering the migration
+    does not know. It must get the refusal, not the fresh-file script:
+    that script would die on the ``extra_digest`` the columns never
+    had, with whatever it managed first already committed. The file
+    comes out byte for byte as it went in.
+    """
+    path = tmp_path / "v0-remap.db"
+    _build_v3_store(path)
+    with _raw(path) as con:
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+        count = con.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+        columns = {row[1] for row in con.execute("PRAGMA table_info(records)")}
+        indexes = {row[1] for row in con.execute("PRAGMA index_list(records)")}
+    before = path.read_bytes()
+
+    with pytest.raises(RuntimeError, match="user_version 0") as exc:
+        SyxLibrary(str(path))
+    message = str(exc.value)
+    assert str(path) in message
+    assert str(SCHEMA_VERSION) in message
+    assert str(NANOSYNED_SCHEMA_VERSION) in message
+
+    assert path.read_bytes() == before
+    assert _version_of(path) == 0
+    with _raw(path) as con:
+        kept = con.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+        after_columns = {
+            row[1] for row in con.execute("PRAGMA table_info(records)")
+        }
+        after_indexes = {
+            row[1] for row in con.execute("PRAGMA index_list(records)")
+        }
+    assert kept == count
+    assert after_columns == columns
+    assert after_indexes == indexes
+
+
+def test_a_versionless_remap_file_is_refused_before_any_ddl(
+    tmp_path: Path,
+) -> None:
+    """The refusal lands before the script's first statement, not after.
+
+    A file missing one index the shared script rebuilds is the case
+    that proves the ordering: the old behaviour ran the script anyway,
+    and ``records_kind_sound`` went onto the foreign file in autocommit
+    before ``records_kind_extra`` failed on the column that is not
+    there. Byte comparison over *this* shape is what pins the fence's
+    no-write promise -- over the complete shape every statement before
+    the failure is a no-op, and the test would pass either way.
+    """
+    path = tmp_path / "v0-remap-partial.db"
+    _build_v3_store(path)
+    with _raw(path) as con:
+        con.execute("DROP INDEX records_kind_sound")
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+    before = path.read_bytes()
+
+    with pytest.raises(RuntimeError, match="user_version 0"):
+        SyxLibrary(str(path))
+
+    assert path.read_bytes() == before
+    with _raw(path) as con:
+        indexes = {row[1] for row in con.execute("PRAGMA index_list(records)")}
+    assert "records_kind_sound" not in indexes
+
+
 def test_reopening_a_plain_store_is_a_normal_open(tmp_path: Path) -> None:
     """A file this build wrote reopens: the fence reads its own marker.
 
