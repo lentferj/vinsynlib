@@ -270,6 +270,16 @@ device flows stay project-side, where the manufacturer put them.
   refusal and beside the count in the closing line — while the walk
   carries on with the next group. (From the review.)
 
+- **A bare `None` at a per-hit prompt makes no decision
+  (`ui/library.py`).** An external dismissal of the duplicate question
+  fell into the discard branch, so the incoming row was dropped with
+  nobody having said so — while the stop dialog treats the same `None`
+  as resume. The per-hit prompt now settles `None` the same honest way:
+  the walk resumes at the same hit and asks again, so a `None` can
+  neither store nor drop the row and only a real answer decides its
+  fate. The three answers — insert, discard, no-decision — are stated
+  on the prompt helper's contract. (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

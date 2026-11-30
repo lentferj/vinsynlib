@@ -1223,6 +1223,16 @@ class LibraryScreen(ModalScreen[None]):
     ) -> str:
         """One per-hit question: the incoming row, the hit and why it hit.
 
+        The screen built around this text answers three ways. ``y``
+        inserts the row and moves to the next hit; ``n`` discards the row
+        and the walk moves on; a bare ``None`` dismissal -- which only an
+        external close can deliver, since the screen's own keys route
+        escape through stop -- makes no decision at all: the walk resumes
+        at the same hit and asks again, the way the stop dialog's
+        ``None`` resumes the walk it stopped. A ``None`` can therefore
+        neither store nor drop the row; only a real answer decides its
+        fate.
+
         The number is the source slot when the project gave one, otherwise
         the row's place in this import. Stating both names is what makes a
         rename visible: a sound-only match with a different label is still
@@ -1382,7 +1392,9 @@ class LibraryScreen(ModalScreen[None]):
         index in place, so a whole bank cannot exhaust the stack. A per-hit
         question is a modal, so the loop stops there and the dismiss
         callback re-enters it at the same hit with the pending hits, leaving
-        the rest of the rows to that same loop. A store that refuses a
+        the rest of the rows to that same loop. A bare ``None`` dismissal
+        re-enters at that same hit without a decision -- the question is
+        asked again, never read as a discard. A store that refuses a
         lookup or an insert ends the run with a refused status naming the
         row and the error: an exception escaping a message callback would
         tear down the application, while the rows already accepted are
@@ -1575,6 +1587,14 @@ class LibraryScreen(ModalScreen[None]):
                             return
                         if dialog.stopped:
                             ask_stop(lambda: walk(at, which, pending))
+                            return
+                        if answer is None:
+                            # An external dismissal made no decision: the
+                            # walk resumes at the same hit and asks again,
+                            # the way a stop dialog's ``None`` resumes the
+                            # walk it stopped. Nothing is stored or dropped
+                            # on a bare ``None``.
+                            walk(at, which, pending)
                             return
                         if answer:
                             walk(at, which + 1, pending)

@@ -1000,6 +1000,98 @@ async def test_per_hit_no_discards_the_row() -> None:
         assert screen.chain_live is False
 
 
+async def test_per_hit_none_makes_no_decision_and_asks_again() -> None:
+    """A bare ``None`` at a per-hit prompt neither inserts nor discards.
+
+    Only an external dismissal can deliver ``None`` -- the screen's own
+    keys route escape through stop -- so the walk resumes at the same hit
+    and asks again, the way a stop dialog's ``None`` resumes the walk it
+    stopped. The row's fate waits for a real answer, and the question is
+    counted once however often the prompt is re-presented.
+    """
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        modal = cast(ConfirmScreen, pilot.app.screen)
+        assert "Keep row 1 'Full'?" in str(
+            modal.query_one("#confirm-prompt").render()
+        )
+        modal.dismiss(None)
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        assert pilot.app.screen is not modal
+        assert "Keep row 1 'Full'?" in str(
+            cast(ConfirmScreen, pilot.app.screen)
+            .query_one("#confirm-prompt")
+            .render()
+        )
+        assert store.count() == 1
+        assert screen.chain_live is True
+        await pilot.press("n")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 2
+        assert "imported 1, skipped 1, asked 1" in pilot.app.last_status
+        assert screen.chain_live is False
+
+
+async def test_per_hit_none_dismissal_then_yes_stores_the_row() -> None:
+    """After a ``None`` resume the chain answers normally: ``y`` inserts."""
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        cast(ConfirmScreen, pilot.app.screen).dismiss(None)
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 3
+        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+        assert screen.chain_live is False
+
+
+async def test_per_hit_none_dismissal_leaves_stop_reachable() -> None:
+    """A ``None`` resume keeps the chain live, so ``q`` still stops it.
+
+    The keep-or-revert offer counts what the run had already inserted,
+    and the closing report names every question the walk raised -- the
+    re-presented prompt adds no second ``asked`` count.
+    """
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        cast(ConfirmScreen, pilot.app.screen).dismiss(None)
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        await pilot.press("q")
+        await pilot.pause()
+        modal = cast(ChoiceScreen, pilot.app.screen)
+        assert "keep the 1 row(s) already inserted" in modal._choices
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert store.count() == 2  # the original row plus the one kept
+        assert screen.chain_live is False
+        assert "stopped:" in pilot.app.last_status
+        assert "asked 2" in pilot.app.last_status
+
+
 @pytest.mark.parametrize("index", [2, 3])
 async def test_remap_match_forces_a_prompt_under_discard_policies(
     index: int,
