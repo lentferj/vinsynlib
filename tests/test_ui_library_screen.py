@@ -1443,6 +1443,44 @@ async def test_the_failures_channel_is_read_as_a_method_too() -> None:
         )
 
 
+async def test_a_malformed_failures_channel_is_a_refusal_not_a_crash() -> None:
+    # A channel of non-pairs is a broken adapter seam, and it renders
+    # like every other unreadable source: the refusal names the failures
+    # channel, the screen stays up and no row is inserted -- the read
+    # happens before the policy question, so nothing can be half-captured.
+    store = _import_store()
+    source = FakeCaptureSource("USER", [CAPTURE_FRESH], failures=[1, 2, 3])
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        assert app.last_status_refused is True
+        assert "malformed failures channel" in app.last_status
+        assert pilot.app.screen is screen
+        assert store.count() == 1
+
+
+async def test_a_failures_channel_of_the_wrong_arity_is_refused_too() -> None:
+    store = _import_store()
+    source = FakeCaptureSource(
+        "USER", [CAPTURE_FRESH], failures=[(3, "no reply", "extra")]
+    )
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        assert app.last_status_refused is True
+        assert "malformed failures channel" in app.last_status
+        assert pilot.app.screen is screen
+        assert store.count() == 1
+
+
 async def test_a_source_without_a_failures_channel_captures_quietly() -> None:
     store = _import_store()
     source = FakeCaptureSource("USER", [CAPTURE_FRESH])

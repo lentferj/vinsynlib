@@ -352,13 +352,21 @@ def _capture_failures(source: Any) -> list[tuple[int, str]]:
     ``failures`` sequence attribute is read as it stands, and anything
     else -- absence included -- means the sweep had nothing to name. The
     pairs are coerced here so the report can trust an int slot and a
-    text sentence whatever the adapter kept.
+    text sentence whatever the adapter kept. A sequence that yields
+    something else -- a bare int, a triple, a slot ``int()`` cannot
+    read -- is a broken adapter seam, not an empty one, so the coercion
+    failure is re-raised as a ``ValueError`` naming the channel: the
+    screen's capture handler renders that like every other unreadable
+    source, and a malformed report can never crash the ``c`` press.
     """
     channel = getattr(source, "failures", None)
     pairs: Any = channel() if callable(channel) else channel
     if not isinstance(pairs, (list, tuple)):
         return []
-    return [(int(slot), str(sentence)) for slot, sentence in pairs]
+    try:
+        return [(int(slot), str(sentence)) for slot, sentence in pairs]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"malformed failures channel: {exc}") from exc
 
 
 def _added_text(record: Any) -> str:

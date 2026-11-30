@@ -241,6 +241,14 @@ device flows stay project-side, where the manufacturer put them.
   `refuse_if_busy()` (the refusal sentence, or `None` when free), and
   `refill_keeping_place()`. (From the review.)
 
+- **A malformed `failures` channel is refused, not a crash
+  (`ui/library.py`).** A capture source whose `failures` sequence held
+  something other than `(slot, sentence)` pairs — a bare int, a triple —
+  raised `TypeError` past the capture handler and took the `c` press
+  down with it. The coercion now re-raises as a `ValueError` naming the
+  channel, so the screen renders the broken seam like every other
+  unreadable source, with nothing inserted. (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the
