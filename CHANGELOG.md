@@ -249,6 +249,15 @@ device flows stay project-side, where the manufacturer put them.
   channel, so the screen renders the broken seam like every other
   unreadable source, with nothing inserted. (From the review.)
 
+- **A wrongly-spelled `row_note` renders its breakage, not a crash
+  (`ui/library.py`).** A zero-argument seam — or one that raises
+  `TypeError` of its own inside a well-spelled callback — was called
+  unguarded, and the error escaped the detail refill and the duplicate
+  prompt and took the screen down with it. The seam call is now
+  wrapped: the error renders as the note itself, naming the seam,
+  because the two spellings of "broken" cannot be told apart at the
+  call and a note is a segment, never a crash. (From the review.)
+
 ## [0.4.5] — 2026-11-28
 
 A correctness follow-up to the 0.4.4 legend cap, for two corners the

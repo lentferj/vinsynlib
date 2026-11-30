@@ -217,6 +217,52 @@ async def test_the_detail_line_has_no_note_segment_without_the_seam() -> None:
     assert "out " not in detail
 
 
+async def test_a_mis_spelled_row_note_is_a_broken_seam_not_a_crash() -> None:
+    # A zero-argument seam is a mis-spelling of the spelling the screen
+    # calls, and the TypeError it raises at the call is a broken seam
+    # like every other unreadable one: the error renders as the note
+    # itself, naming the seam, and the refill completes with the screen
+    # up -- a note is a segment, never a crash.
+    screen = LibraryScreen(
+        _store(), favorites=favorites, row_note=lambda: "out 1"
+    )
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        table = screen.query_one("#library-table", DataTable)
+        assert table.row_count == 3  # the table itself is untouched
+        screen.refill_keeping_place()
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        detail = str(screen.query_one("#library-detail", Static).render())
+    assert "row_note:" in detail
+    assert "TypeError" in detail
+    assert "out 1" not in detail  # the note broke; nothing of it renders
+
+
+async def test_a_row_note_that_raises_inside_renders_the_broken_seam() -> None:
+    # A TypeError raised inside a well-spelled two-argument callback
+    # cannot be told apart, at the call, from a mis-spelled arity -- so
+    # both render the same honest sentence: the callback's own error,
+    # naming the seam, never re-raised into the refill. This test pins
+    # that chosen behavior.
+    def note(record: Any, match: Any = None) -> str:
+        raise TypeError("record bytes unreadable")
+
+    screen = LibraryScreen(_store(), favorites=favorites, row_note=note)
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        table = screen.query_one("#library-table", DataTable)
+        assert table.row_count == 3  # the table itself is untouched
+        screen.refill_keeping_place()
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        detail = str(screen.query_one("#library-detail", Static).render())
+    assert "row_note:" in detail
+    assert "record bytes unreadable" in detail
+
+
 async def test_extra_column_is_the_consumer_s_trailing_column() -> None:
     screen = LibraryScreen(
         _store(),

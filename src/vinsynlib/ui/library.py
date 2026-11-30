@@ -408,7 +408,10 @@ def _wants_match(note: Callable[..., str] | None) -> bool:
     at construction, from the callable's own signature -- calling with a
     second argument the consumer did not declare would raise, and a
     guess at call time would turn that raise into a swallowed one. An
-    unwired seam is not a spelling at all.
+    unwired seam is not a spelling at all, and an unreadable signature
+    guesses the one-argument spelling; a wrong guess fails at the call,
+    where :meth:`_row_note_text` renders it as the broken seam it is
+    instead of raising into the refill.
     """
     if note is None:
         return False
@@ -926,13 +929,27 @@ class LibraryScreen(ModalScreen[None]):
         digest prefix -- and the screen only gives them an outlet. In the
         two-argument spelling the match is the duplicate being asked about
         and ``None`` where there is none.
+
+        A seam that cannot be called -- a mis-spelled arity, the
+        one-argument spelling an unreadable signature guessed, or a
+        ``TypeError`` a well-spelled callback raised of its own -- is a
+        broken seam, not an empty one. The two spellings of "broken"
+        cannot be told apart at the call, so both render the same honest
+        sentence: the error as the note itself, naming the seam and
+        escaped to render as itself. A detail refill and a duplicate
+        prompt must both complete with the screen up, like every other
+        broken seam this screen renders; a note is a segment, never a
+        crash.
         """
         note = self._row_note
         if note is None:
             return ""
-        if self._row_note_takes_match:
-            return str(note(record, match))
-        return str(note(record))
+        try:
+            if self._row_note_takes_match:
+                return str(note(record, match))
+            return str(note(record))
+        except TypeError as exc:
+            return _literal(f"row_note: {type(exc).__name__}: {exc}")
 
     def _update_detail(self) -> None:
         """Show the highlighted record's provenance below the table."""
