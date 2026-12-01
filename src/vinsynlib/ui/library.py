@@ -1699,15 +1699,21 @@ class LibraryScreen(ModalScreen[None]):
             )
             for item in raw
         ]
-        if not rows:
-            self._say("nothing to capture")
-            return
         tail = f" from {_literal(label)}"
         if failures:
             named = "; ".join(
                 f"{slot}: {_literal(sentence)}" for slot, sentence in failures
             )
             tail += f"; {len(failures)} failed slot(s): {named}"
+        if not rows:
+            if failures:
+                self._say(
+                    f"nothing to capture{tail}",
+                    refused=True,
+                )
+            else:
+                self._say("nothing to capture")
+            return
         self._choose_policy(
             lambda policy: self._run_import(
                 rows, policy, verb="captured", tail=tail, include_asked=False

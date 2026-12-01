@@ -1855,6 +1855,43 @@ async def test_a_source_without_a_failures_channel_captures_quietly() -> None:
         assert app.last_status == "captured 1, skipped 0 from USER"
 
 
+async def test_empty_capture_with_failures_names_the_refusal() -> None:
+    # A sweep that produced no rows but did name why is a refusal, not a
+    # quiet "nothing to capture": the adapter's sentence is the only
+    # explanation the user gets.
+    store = _import_store()
+    source = FakeCaptureSource(
+        "device A", [], failures=[(0, "device A: data format error")]
+    )
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        assert pilot.app.screen is screen
+        assert "nothing to capture" in app.last_status
+        assert "device A: data format error" in app.last_status
+        assert app.last_status_refused is True
+        assert store.count() == 1
+
+
+async def test_empty_capture_without_failures_is_not_refused() -> None:
+    store = _import_store()
+    source = FakeCaptureSource("USER", [])
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        assert pilot.app.screen is screen
+        assert app.last_status == "nothing to capture"
+        assert app.last_status_refused is False
+
+
 # --- dedupe and erase --------------------------------------------------------
 
 
