@@ -305,6 +305,10 @@ def test_a_mixed_banked_body_yields_its_frames_as_the_bank_payload() -> None:
     assert sqs.dialect == sysex.DIALECT_BANKED
     assert sqs.banks == [first, second + third, b""]
     assert sqs.stream == first + second + third
+    # The raw bodies travel whole, mixed bytes and all, so a fixed-slot
+    # consumer sees exactly what the container held rather than the
+    # stream extraction's frames.
+    assert sqs.bodies == [first, mixed, b""]
     assert sqs.mixed_bodies == 1
     assert sqs.native_bodies == 0
     assert sqs.dropped == 0
