@@ -799,6 +799,11 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 4.5b-fix: the factory now resolves `app.library` itself: `None` → the
+  bound default, a store passes through, a path opens the bound
+  `x5.syxdb.SyxLibrary`, and anything else is a `ValueError` rather than
+  a file name (`x5ded` fix commit). The busy-capture test now names the
+  adapter's sentence, relying on the library's `60463bd` refusal.
 - 4.5b: two gaps fed back. (1) The shared `action_capture` said only
   "nothing to capture" when a sweep returned no rows, dropping the
   adapter's `failures` (a whole-bank refusal has no per-slot rows) —
