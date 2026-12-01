@@ -628,10 +628,13 @@ step.
 | 2.5 | 2026-12-01 | store call sites | opencode-go/beam-free | ensqsqed 752b433 | 1052p/12s | — | done |
 | 3.1 | 2026-12-01 | CLI policy | opencode-go/beam-free | ensqsqed a2171e7 | 1052p/12s | — | done |
 | 3.2 | 2026-12-01 | CLI docs | opencode-go/beam-free | ensqsqed b79e559 | 1052p/12s | — | done |
-| 4.1 | | adapters | | | | — | |
-| 4.2 | | screen swap | | | | — | |
-| 4.3 | | TUI tests | | | | — | |
-| 4.4 | | conformance | | | | — | |
+| 4.1 | 2026-12-01 | adapters | opencode-go/beam-free | ensqsqed 122880a | 1087p/12s | — | done |
+| 4.2 | 2026-12-01 | shared screen wiring | opencode-go/iceman-contributor-free (beam stopped mid-task) | ensqsqed 2905d8d | 1099p/12s | — | done |
+| 4.3a | 2026-12-01 | base/preview TUI tests | opencode-go/beam-free | ensqsqed 4bcef09 | 1102p/12s | — | done |
+| 4.3b | 2026-12-01 | capture/import TUI tests | opencode-go/beam-free | ensqsqed 878db53 | 1102p/12s | — | done |
+| 4.3c | 2026-12-01 | dedupe/send TUI tests | opencode-go/beam-free | ensqsqed 3fce926 | 1104p/12s | — | done |
+| 4.3d | 2026-12-01 | app screen swap | opencode-go/beam-free | ensqsqed 68145b7 | 1105p/12s | — | done |
+| 4.4 | 2026-12-01 | conformance | opencode-go/beam-free | ensqsqed 0de20db | 1106p/12s | — | done |
 | 8.1 | | hardware pass 1 | orchestrator | — | | | |
 | 5.1 | | sqs delegation | | | | — | |
 | 6.1 | | ensqsqed docs | | | | — | |
@@ -676,3 +679,19 @@ step.
 - 2.4: the shared `SyxRecord` has no `tier` field; the always-empty
   reserved column was removed from the project's rows, and the real
   tier is read through `DuplicateGroup.with_tiers`.
+- 4.2: `opencode-go/beam-free` stopped mid-task after leaving coherent
+  partial work; the chain's next free model
+  (`opencode-go/iceman-contributor-free`) finished it. The work split:
+  4.2 adds the factory (`build_library_screen`) and the config scalar
+  migration without switching the app; 4.3a–d rewrite the TUI tests and
+  switch the app, so every commit stayed green.
+- 4.2: `config.toml` categories are now a scalar JSON string; a legacy
+  TOML list is migrated on read (and before a save) so the shared
+  settings writer's list guard cannot block the preview toggles.
+- 4.3: the shared screen's `SyxLibrary.find_matches` is called
+  positionally; the project's wrapper accepts `kind` as a
+  positional-or-keyword argument.
+- 4.3d: the old 1,470-line local screen is gone; `ensqsqed/library.py`
+  is a re-export of `ensqsqed/syxdbui.py`, and the AST invariant now
+  asserts the shared path has NO workers (the screen reads on the main
+  thread and adapters do device I/O synchronously).
