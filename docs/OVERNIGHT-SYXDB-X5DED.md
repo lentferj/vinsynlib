@@ -1,0 +1,799 @@
+# Overnight run: adopt the vinsynlib sysex-db in x5ded
+
+Recorded 2026-12-01. This file is the executable orchestration prompt for
+an unattended, over-night implementation run. An orchestrator agent reads
+it top to bottom and executes phases 0–9 in order without asking
+questions. The design rationale for the centralisation lives in
+`docs/SYXDB-CENTRALIZATION.md`; the library-side work already exists on
+`sysex-db-lib`/`sysex-db-lib-adopt` (see `docs/OVERNIGHT-SYXDB-RUN.md` and
+`docs/OVERNIGHT-SYXDB-ADOPTION.md`). nanosyned (branch `syxdb-library`)
+is the first completed adopter and ensqsqed (branch `syxdb-library`) the
+second; both are the reference conversions for this one.
+
+This run is the **third consumer conversion**: x5ded drops its local
+copies of the store, the codec facts, the browser and the `.sqs`
+container reader and uses `vinsynlib.syxdb`, `vinsynlib.ui.library` and
+`vinsynlib.sysex` instead. rxved, p2ked, emorphed, kwsed, s3ked and the
+remaining siblings follow in later runs; nothing about their repos is
+touched here.
+
+## Kickoff
+
+You are the orchestrator for the repository pair
+`/home/lentferj/git-repos/x5ded` (the consumer) and
+`/home/lentferj/git-repos/vinsynlib` (the library). Execute phases 0–9
+top to bottom, one subagent per step, without asking questions. Decide
+per this file's locked decisions and record every deviation in the run
+log at the bottom. The user's standing instruction applies throughout:
+**if you hit an obstacle, do not cut corners or work around it locally —
+feed it back so it can be fixed in the library.**
+
+## Ground rules for the orchestrator
+
+1. **Scope.** Exactly two repos change: `vinsynlib` (library-side
+   obstacle fixes only, on the existing adoption branch) and `x5ded`
+   (the conversion). No other repo (`nanosyned`, `ensqsqed`, `rxved`,
+   `p2ked`, `emorphed`, `kwsed`) is opened for writing. `nanosyned` and
+   `ensqsqed` may be read as reference implementations; never write,
+   commit or stash in them.
+
+2. **Branches.**
+   - `vinsynlib`: branch `sysex-db-lib-adopt`, currently at `00c0791`
+     and pushed. All library-side fixes land here. ensqsqed's and
+     nanosyned's git dependencies already pin this branch, so it must
+     stay green.
+   - `x5ded`: new branch `syxdb-library`, created from its current
+     `sysex-db` branch tip `b8de3a1` (clean tree, local implementation
+     intact). The local implementation stays in `sysex-db`'s history for
+     reference. `sysex-db` itself is never committed to again.
+   - One atomic commit per step, message given per step. Never commit a
+     red gate. Never commit outside the step's listed paths.
+
+3. **No release.** Do not bump `__version__` in either repo, do not
+   tag, do not publish. `vinsynlib`'s `CHANGELOG.md` may gain/extend an
+   "Unreleased" section if the library surface changed; x5ded gets no
+   changelog bump (it is unreleased itself).
+
+4. **Dependency switch.** x5ded's `pyproject.toml` dependency becomes a
+   git-branch dependency:
+   `vinsynlib @ git+ssh://git@github.com/lentferj/vinsynlib.git@sysex-db-lib-adopt`
+   (reachability verified 2026-12-01: `git ls-remote` shows the branch at
+   `00c0791`). Reinstall into `.venv` and keep it green for the whole
+   run. A `pyproject.toml` comment records that this reverts to a
+   version constraint when vinsynlib releases the sysex-db modules.
+   x5ded uses plain venv + pip (Makefile `PY ?= .venv/bin/python`), not
+   uv — a direct URL in `dependencies` is the mechanism, no
+   `[tool.uv.sources]`. Verify the installed `direct_url.json` pins the
+   branch commit, not a stale wheel.
+
+5. **Gates.** All must pass before any commit:
+   - x5ded (repo root): `make lint` · `make typecheck` ·
+     `.venv/bin/python -m pytest -q -p no:cacheprovider --override-ini addopts=`
+     · `make audit-deadcode` (vulture). At final gates also `make audit`
+     where it can run offline; `pip-audit`/`deptry` network failures are
+     recorded verbatim, not fought. Hardware-only tests stay excluded
+     from every subagent and from `make check`; they are opt-in twice
+     (`--hardware` and `X5DED_HW_WRITE=1`).
+   - vinsynlib (repo root): `uv run ruff check src tests` ·
+     `uv run ruff format --check src tests` · `uv run mypy src` ·
+     `uv run pytest -q -p no:cacheprovider --override-ini addopts=`.
+     At final gates also `uv run vulture src tests`.
+   Baselines are re-recorded at kickoff and written into the run log
+   (2026-12-01 reference: vinsynlib 889 passed; x5ded `sysex-db` record
+   the exact pytest count now). The suite must never go below the
+   recorded baseline, and no test may be deleted without an equal
+   behavioural replacement (assertions may be re-spelled, never
+   dropped).
+
+6. **LLM prioritization (user decision 2026-12-01).** Per task and
+   subagent, dispatch with the most suitable **free** model available in
+   `opencode` and `opencode-go`, falling back to **free** OpenRouter
+   models when the opencode free quotas are used up, and only then to
+   the paid last-resort pair. The chain below is the complete fallback
+   order; a step starts at the first entry its tier names and falls
+   through the rest of the chain on any model error, rate limit, quota
+   exhaustion, empty response, or a response that fails the step's
+   acceptance check. Wrap the whole chain once more before giving up a
+   task. The orchestrator session itself keeps whatever model it is
+   running on; only subagents are switched. The final report lists which
+   model served each step.
+
+   Chain, in order (catalog verified live 2026-12-01; all `active`, all
+   zero-cost through entry (v)):
+
+   a. `opencode/deepseek-v4.1-flash-free`
+   b. `opencode/hy4-flash-free`
+   c. `opencode/beam-free`
+   d. `opencode/iceman-free`
+   e. `opencode-go/beam-free`
+   f. `opencode-go/iceman-contributor-free`
+   g. `opencode/flint-40b-free`
+   h. `opencode/mimo-v2.6-flash-free`
+   i. `opencode/nemotron-3.5-lightning-free`
+   j. `opencode/nemotron-3.5-super-vl-free`
+   k. `opencode/seaglass-alpha-free`
+   l. `opencode/tidepool-alpha-free`
+   m. `opencode/big-pickle`
+   n. OpenRouter free tier, in order:
+      `openrouter/baidu/ernie-5.5-flash-preview:free`,
+      `openrouter/particle-ai/particle-1:free`,
+      `openrouter/nvidia/nemotron-3.5-super-vl:free`,
+      `openrouter/nvidia/nemotron-3.5-lightning:free`,
+      `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`,
+      `openrouter/recursive/flint-v1.0:free`,
+      `openrouter/google/gemma-4-26b-a4b-it:free`,
+      `openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`,
+      `openrouter/liquid/lfm-3-1.7b:free`
+   o. `opencode-go/muse-spark-1.3-contributor` (paid last resort, user
+      choice)
+   p. `opencode-go/deepseek-v4.1-flash` — named "DeepSeek V4.1 Flash
+      1017". The user's requested `opencode-go/deepseek-4.1-flash-1017`
+      does not exist in the catalog; this is its only correct spelling.
+      Recorded here so the report can say so verbatim.
+
+   Suitability tiers (the first entry to try per step):
+   - **A — design and hard code** (store/codec/migration/adapters,
+     test rewrites, review fixes): start at (a).
+   - **B — mechanical rewires and small edits** (CLI flag plumbing,
+     docs, fixture wiring, app binding swap): start at (b), fall back to
+     (a).
+   - **C — verification and triage** (read a diff, run gates, small
+     fix): start at (c), fall back to (a).
+   Never start a design step below (a) or (b); never start a doc/flag
+   step at (c) just because it is faster. Model choice never changes the
+   acceptance bar.
+
+7. **Subagent discipline.** Every step is executed by a fresh `general`
+   subagent so no agent approaches its step limit; steps marked
+   (orchestrator) are done by the orchestrator itself. A subagent's
+   prompt always contains: this file's path (to read in full), the repo
+   paths, the branch names, the step's spec verbatim, the gates of §5,
+   the rule that the subagent may write and run tests but must NOT
+   commit (the orchestrator verifies and commits), the hardware ban for
+   subagents, and the family conventions: stdlib-only core (no new
+   third-party deps; `textual` only inside `vinsynlib/ui/` and inside
+   x5ded's UI modules), GPL-2.0-or-later + SPDX headers on new files
+   (full header block in `.py`, short HTML comment in `.md`),
+   Google-style docstrings in the house voice (reasons, not
+   restatements), module `__all__`, no `print` in library code, mypy-clean
+   signatures, tests named `test_<module>_<aspect>.py` in the repo's
+   `tests/`, invented names only (never real Korg program, combination or
+   drum-kit names; describe instead of naming), no AI attribution /
+   `Co-Authored-By` in commits.
+
+8. **Obstacle rule (the user's explicit instruction).** If the
+   conversion hits a gap, mismatch or bug in the library, do NOT cut
+   corners and do NOT work around it locally in x5ded. Feed it back:
+   implement the fix in vinsynlib on `sysex-db-lib-adopt` (with tests,
+   one fix = one atomic commit, message
+   `syxdb|ui/library|sysex|conformance: <what> (from x5ded adoption)`),
+   push it, reinstall the dependency in x5ded's `.venv`, re-run both
+   repos' gates, then continue. Only genuine x5ded-local facts (its
+   bridge, its message layouts, its hardware semantics, its file picker)
+   belong in x5ded code. Every fed-back fix is listed in the final
+   report. A local subclass that re-implements a library behaviour is a
+   violation, not a solution. A genuine UX delta forced by the library's
+   seams is allowed only when the behaviour (not the mechanism) is
+   preserved, and must be named in the run log.
+
+9. **Reference implementations.** During the run, x5ded's own
+   `sysex-db` branch carries the local implementation being replaced:
+   store `x5/syxdb.py` (854 lines), browser `x5ded/library.py` (1,588
+   lines), container slicing `x5/sysex._sqs_slices`, tests
+   `tests/test_syxdb*.py`, `tests/test_library_*.py`,
+   `tests/test_cli_syxdb*.py`. The completed reference conversions are
+   `nanosyned:syxdb-library` (codec `nano/codec.py`, adapters
+   `nanosyned/syxdblib.py`, thin store `nano/syxdb.py`, screen wiring
+   `nanosyned/syxdbui.py`) and `ensqsqed:syxdb-library` (codec
+   `sq/codec.py`, adapters `ensqsqed/syxdblib.py`, thin store
+   `sq/syxdb.py`, screen wiring `ensqsqed/syxdbui.py`). The library side
+   lives on vinsynlib `sysex-db-lib-adopt`: `src/vinsynlib/syxdb.py`,
+   `src/vinsynlib/ui/library.py`, `src/vinsynlib/sysex.py`,
+   `src/vinsynlib/conformance.py`, with their own tests and fixtures.
+
+10. **Hardware (full verification, user decision 2026-12-01).**
+    Subagents never touch hardware. The orchestrator runs the full
+    protocol from `x5ded:docs/SYXDB_PLAN.md` §Safety invariants, after
+    the preview lands (Phase 4 hardware pass) and once more as the final
+    regression before review (Phase 8). The unit answers on
+    `U2MIDI Pro:U2MIDI Pro MIDI 1 56:0 -> 56:0`, global channel 3;
+    re-probe with `x5cli status` and record what it says. If the unit is
+    absent or a read-only probe fails, record the skip verbatim and
+    continue; never invent a result. Protocol:
+    1. Full unit backup first via `x5cli backup-full --file
+       ~/temp/x5ded-exports/x5ded-preadopt-<UTC timestamp>.syx` — never
+       `/tmp`, never overwrite an existing backup. Verify the file
+       exists and is non-trivial; record the exact path and sha256.
+    2. Read verification without the write gate: `x5cli db-capture
+       --db <run-dir>/capture.db` (Banks A and C), then `x5cli db-list
+       --db <run-dir>/capture.db`. Record the counts (expected 100
+       programs + 100 combinations). A bulk dump that draws the known
+       intermittent `data format error` is recorded and retried once by
+       hand.
+    3. Write verification with the gate (`--allow-write --yes`): one
+       `x5cli db-send --program ID=DST` into spare slot **A99** and one
+       `--combination ID=DST` into spare slot **C99** (the project's
+       hardware write test already designates A99 as its test slot; C99
+       is the combination equivalent). Read-back verified by the existing
+       writer. Preview/edit-buffer load for both kinds, with the
+       read-back comparison recorded; audition notes fired once. Drive
+       the preview through the real `X5Previewer` with the live bridge
+       from a short orchestrator script under `/tmp/opencode` (not
+       committed) — that adapter is exactly what the screen calls, so
+       the verdict is the hardware's, not a mock's. This pass records in
+       `docs/RESOLUTION_NOTES.md` what the edit-mode read-back returns
+       for programs, and whether the unit rewrites any bytes on
+       edit-buffer load.
+    4. Restore the two slots by sending the pre-test bytes back from the
+       backup (`x5cli restore-full <backup> --allow-write --yes`, or the
+       record-scoped restore path), and verify by read-back that A99 and
+       C99 are byte-identical to the backup. Note the restore in the run
+       log.
+    Every hardware run honours: one session drives the unit, the `w`
+    gate checked before anything is sent, Bank G never touched, and a
+    failed read-back is named, never claimed as success.
+
+11. **Push policy (user decision 2026-12-01).** vinsynlib's
+    `sysex-db-lib-adopt` branch is pushed to origin **now and after
+    every library commit during the run**, because x5ded's pip git
+    dependency can only resolve branches that exist on GitHub. x5ded has
+    no remote and its `syxdb-library` branch stays local; the human
+    inspects it in the morning.
+
+12. **Review (the user's `/review branch` instruction).** There is no
+    installed `/review` command in this environment (checked
+    2026-12-01). Emulate `review branch` per changed branch at the end:
+    read every changed file in full (bugs, structure, behaviour changes,
+    swallowed errors, off-by-one, seam re-fitting), write the findings
+    list, then fix every accepted finding atomically with the same model
+    chain. Library findings follow ground rule 8. A finding may be
+    declined only with a written reason.
+
+13. **End of run.** No merge to `master`/`main`, no version bump, no
+    tag, no publish. The run reports: branch names, commit lists, gate
+    results, the model-per-step table, every fed-back library fix, the
+    hardware results (or the skip reason), the review findings and
+    their dispositions, and the deferred work (the remaining siblings).
+    The human reviews in the morning.
+
+---
+
+## Phase 0 — setup
+
+**Step 0.1 — verify environment.** (orchestrator) Confirm: x5ded tree is
+clean on branch `sysex-db` at `b8de3a1`; vinsynlib tree is clean on
+`sysex-db-lib-adopt` at `00c0791`; `git ls-remote
+git@github.com:lentferj/vinsynlib.git sysex-db-lib-adopt` shows the
+branch; ssh to GitHub works; x5ded's `.venv/bin/python` runs and reports
+`vinsynlib 0.4.4` before the switch; `x5cli status` answers (unit on
+U2MIDI Pro, channel 3). Record the exact pytest baselines for both repos
+(`vinsynlib`: 889 passed reference; x5ded: measure the `sysex-db` tip)
+and the `x5cli status` output. Stop only if a tree is dirty, a base
+commit moved, or vinsynlib's gate is red before any work.
+
+**Step 0.2 — prompt commit and consumer branch.** (orchestrator) Commit
+this file on vinsynlib `sysex-db-lib-adopt`: `docs: the x5ded sysex-db
+adoption overnight run prompt`. Push the branch. In x5ded:
+`git switch -c syxdb-library` (from `sysex-db`); no commit yet.
+
+**Step 0.3 — dependency switch (first x5ded commit).** (subagent B)
+Edit x5ded `pyproject.toml`: replace `"vinsynlib>=0.4.4"` in
+`dependencies` with `"vinsynlib @ git+ssh://git@github.com/lentferj/
+vinsynlib.git@sysex-db-lib-adopt"` and add the comment: *vinsynlib's
+sysex-db modules are unreleased; pinned to the adoption branch until the
+library releases, then this reverts to a version constraint.*
+Run `.venv/bin/python -m pip install -e .` and verify
+`.venv/bin/python -c "import vinsynlib.syxdb, vinsynlib.ui.library,
+vinsynlib.sysex; print(vinsynlib.syxdb.SCHEMA_VERSION)"` prints `1`, that
+`importlib.metadata.version("vinsynlib")` is `0.4.5`, and that the
+distribution's `direct_url.json` names the branch and commit (not the
+PyPI wheel). Run the x5ded gates. Commit:
+`deps: the unreleased vinsynlib sysex-db modules`.
+
+## Phase 1 — library preparation for the x5ded shape
+
+x5ded's local store is schema v1 and its `records` table already carries
+the full shared column set minus `extra_digest`, with two kinds
+(`program`, `combination`). The shared module's adopter-v1 migration
+should accept it as it stands; this phase proves it against a real
+x5ded-shaped file and closes any gap before the cutover.
+
+**Step 1.1 — the legacy v1 fixture generator, before the cutover.**
+(subagent A, x5ded) Add `tools/dump_legacy_v1_fixture.py`: a
+deterministic generator that builds a small library through the
+*legacy* `x5.syxdb` insert path (fixed records of both kinds — 164-byte
+programs and 136-byte combinations — fixed timestamps, invented names
+with both centred and trailing-space spellings) and writes
+`tests/fixtures/legacy_v1_library.db`. Run it and verify it reproduces
+byte-for-byte on a second run. It must use the legacy store unchanged
+(no shared import), so the fixture is genuinely pre-cutover. Commit:
+`tools: the legacy v1 fixture dumper`.
+
+**Step 1.2 — the library migrates an x5ded v1 store.** (subagent A,
+vinsynlib) Copy the fixture to `tests/fixtures/legacy_v1_x5ded.db` and
+add `tests/test_syxdb_legacy_v1_x5ded.py`. Open it through
+`SyxLibrary(path, codec=<inline test codec>)`, where the test codec
+declares `program` (164) and `combination` (136), a name mask of the
+first 10 bytes, a sound mask of name + the 29-byte FX block (offsets
+135 for program, 11 for combination), `extra_mask=None` and
+`fx_bytes` returning the block; derive the numbers from documented
+literals inside the test. Assert: the migration stamps
+`user_version == 1` (the shared version), every row survives with
+annotations intact, `extra_digest == ""` for every row, every stored
+`sound_digest`/`full_digest` is unchanged and recomputing with the
+codec reproduces each stored digest, both kinds are readable, a second
+open is idempotent (file digest unchanged after the first migration),
+and an unrelated v1 shape is still refused. If the migration refuses or
+a digest does not reproduce, fix the library per ground rule 8 (the
+migration or the adopter fence), not the fixture. Commit:
+`syxdb: the x5ded v1 store migrates (from x5ded adoption)`. Push.
+
+**Step 1.3 — the shared screen's seams for x5ded.** (subagent A,
+investigation first; commit only if the library changes) Check, against
+`vinsynlib.ui.library.LibraryScreen` and
+`vinsynlib.conformance.check_library_screen`, that x5ded's needs are
+expressible: the shared bindings (`f * t n / V v s w I c D i l a p E
+esc q`), the built-in `kind`/`slot` columns (the local screen showed
+`kind`), `row_note`/`extra_column` for the digest-and-source detail,
+the push-based `import_source` returning `None` then
+`stage_import(rows)`, the `CaptureSource`/`Sender`/`Previewer`
+protocols (two kinds in one capture sweep, a send in the app's existing
+`x5.sysex.SourceBank` shape), the `ui_state_settings` owner guard, and
+`PreviewResult`'s five outcomes. x5ded persists its toggles under
+exactly the shared `library.autopreview`/`library.autoplay` keys
+through `x5/config.py`, so no key migration is expected; confirm it by
+reading the local screen and `x5/config.py`. If a generic seam is
+genuinely missing, add it to the library with tests and feed it back per
+ground rule 8. If nothing is missing, record that verbatim in the run
+log and make no commit.
+
+## Phase 2 — the x5ded codec and store
+
+Every step ends with the x5ded gates green. The legacy `x5/syxdb.py`
+code stays in place (still imported by the golden tests) until step 2.4.
+
+**Step 2.1 — codec skeleton and name decode.** (subagent A) Add
+`x5/codec.py`: `X5Codec(vinsynlib.syxdb.RecordCodec)` with
+`kinds = {"program": KindSpec(name="program",
+record_bytes=dumps.PROGRAM_RECORD, help=...), "combination":
+KindSpec(name="combination", record_bytes=dumps.COMBINATION_RECORD,
+help=...)}` and `name(record, kind)` delegating to
+`x5.messages.decode_name(record[: m.NAME_LEN])` — trailing spaces only,
+so the instrument's leading centring stays, exactly as the legacy store
+derived it. Masks may raise `NotImplementedError` until step 2.2; an
+empty mask must not be committed as the final answer. Tests
+`tests/test_codec_name.py`: known records decode to the same names the
+legacy path produced, including a centred name and a trailing-space
+name, for both kinds. Commit:
+`codec: the x5ded record codec skeleton`.
+
+**Step 2.2 — the masks and the golden digests.** (subagent A) Implement
+`X5Codec.sound_mask(kind)` as two runs derived from the modules that own
+the bytes — the name region (`m.NAME_LEN` bytes at 0, as
+`x5.messages.decode_name` reads it) and the common effect block
+(`effects.block_offset(kind) * 8`, `effects.EFFECT_BLOCK_SIZE * 8`, as
+`docs/EFFECTS.md` places it: 135 for programs, 11 for combinations).
+Implement `X5Codec.fx_bytes(record, kind)` as that same block and leave
+`extra_mask` at `None` (x5ded has no remap tier; the FX block is the
+*duplicate* tier, not a looser key). No mask offset or size is re-typed
+as a bare literal. Before the legacy store is deleted, add
+`tests/test_codec_digest_golden.py`: freeze the legacy
+`x5.syxdb.sound_digest`/`full_digest`/`fx_bytes` outputs as hex/binary
+literals for a handful of fixture records of both kinds; these literals
+stay after the cutover. Add `tests/test_codec_sound_mask.py`: the
+library's `sound_digest(record, kind, codec)` reproduces every golden
+literal; flipping a byte inside the name leaves it unchanged; flipping
+a byte inside the FX block leaves it unchanged; flipping a byte outside
+both changes it; the mask's bits are exactly the name and FX runs and
+every one of them is cleared (the exhaustive bit walk). Commit:
+`codec: the sound mask over x5.messages and x5.effects`.
+
+**Step 2.3 — tier parity.** (subagent A) `fx_bytes` is what makes an
+FX-only duplicate distinguishable. Add `tests/test_codec_tier_parity.py`:
+for every fixture pair whose legacy `sound_digest` agrees,
+`vinsynlib.syxdb.tier(a, b, codec)` equals the legacy `_tier` verdict
+(`"full"` or `"fx-only"`); a pair with different sounds raises the
+library's own `ValueError` rather than inventing a tier; a program and a
+combination never tier together; `extra_digest(record, kind, codec) ==
+""` for both kinds; `find_matches` on a stored row classifies a rename
+as the same sound with `names_differ=True`, and an FX-only change as
+`"fx-only"`. Commit:
+`codec: tier parity with the legacy duplicate tiers`.
+
+**Step 2.4 — the store is the library's.** (subagent A) Replace the
+body of `x5/syxdb.py` with a thin module over `vinsynlib.syxdb`:
+- `APP_NAME = "x5ded"`, `DB_NAME`, `SCHEMA_VERSION` re-exported,
+  `PROGRAM`/`COMBINATION`, `SOUND_BYTES`/sizes from `x5.dumps`, and the
+  digest helpers delegated with the codec bound.
+- `Bound = bind("x5ded", X5Codec())`; `default_path()` delegates to
+  `Bound.default_path()` (verify the filename is `sysex-library.db`
+  beside `favorites.db`; obstacle rule if not).
+- `SyxLibrary` is the library's store with the codec already bound, so
+  `SyxLibrary(path)` / `SyxLibrary()` constructors keep working. Keep
+  the legacy public names call sites use (`SyxRecord`, `SyxMatch`,
+  `DuplicateGroup`, `sound_digest`, `masked_sound`, `full_digest`,
+  `fx_bytes`, `_ORDERS` if a private caller needs it) as thin
+  delegations, not copies. The module-level digest helpers keep their
+  project-side two-argument spelling (`sound_digest(record, kind)`)
+  by binding `X5Codec` inside the wrapper; the tests already call them
+  that way. Three API differences need an explicit decision, recorded
+  in the run log:
+  - `get()`: the library raises `KeyError` for a missing id; x5ded's
+    CLI and tests spell absence as `None`. Keep a thin project wrapper
+    that returns `None` rather than re-spelling the CLI's messages.
+  - `DuplicateGroup.with_tiers()`: the library takes the codec as an
+    argument. Do not copy tier logic — either pass the bound codec at
+    the project's call sites (a re-spelling; assertions unchanged) or
+    keep a thin project wrapper defaulting to the bound codec.
+  - `insert_record`'s human-supplied `name` is stripped at both ends by
+    the library; x5ded never passes one, so record it and move on.
+- Delete the legacy SQL, schema, migration, digest and tier machinery.
+  `tests/test_syxdb*.py` and `tests/test_cli_syxdb*.py` stay green
+  against the same behaviour. `make audit-deadcode` clean. Commit:
+  `syxdb: the store is the library's, the codec is ours`.
+
+**Step 2.5 — store call sites use the library API directly.**
+(subagent B) Update x5ded's non-browser callers (`x5ded/cli.py` and any
+leftover module) to the library API: `insert_record(...)`,
+`find_matches(...)`, `list_records(...)`, the annotation methods, and
+`discard(merge_into=...)`. Delete the adapters that existed only to
+avoid the rewrite. The browser call sites are replaced in Phase 4, so a
+shim kept for them is allowed until then and must be named in the run
+log. Keep every test green and `make audit-deadcode` clean. Commit:
+`syxdb: call sites use the library API directly`.
+
+## Phase 3 — CLI policy and flags
+
+**Step 3.1 — the db-* machinery is the library's.** (subagent B) Switch
+x5ded's nine `db-*` commands to `vinsynlib.syxdb.add_cli`, `policy_of`,
+`selection_of`, `apply_policy`, `ImportRun` for the shared behaviour:
+`--db`, `--dry-run`, the dupe-policy flags and the selection flags, the
+loud stderr warning per hit, keep-or-revert run semantics. Every
+existing spelling is preserved (user decision): `--bank-index/--bank`,
+`--kind`, `--order`, `--program ID=DST`, `--combination ID=DST`,
+`--append`, `--cut`, `--favorites`, `--allow-write`, `--yes`, and the
+`db-dedupe` `--report`/`--discard-full`/`--discard-sound` trio. The
+library's `add_cli` knobs are used per command: `policy=False` on
+commands that never insert, `dry_run=False` on `db-capture` (it owns no
+dry run and reads either way; it also keeps its own `--bank`),
+`selection=False` on the id-only annotators. x5ded adds `--kind` and
+`--order` itself after `add_cli`; it must not re-add a library flag.
+- **Per-hit default stays warn-and-insert**, not an interactive prompt:
+  the CLI's answer to the library's `Ask` is the existing loud stderr
+  warning line then insert. `--no-dupe-check`, `--discard-full` and
+  `--discard-sound` keep their current meanings. There is no legacy
+  `--discard` alias in x5ded, so none is added.
+- `db-dedupe` keeps its report/confirm shape but uses the library's
+  `duplicate_groups`/`discard(merge_into=...)`.
+`tests/test_cli_syxdb*.py` green. Commit:
+`cli: the db-* policy machinery is the library's`.
+
+**Step 3.2 — CLI flag documentation and help text.** (subagent B)
+Update `docs/SYXDB_PLAN.md`'s CLI section only where reality changed (a
+short "as adopted" note recording that the flags are the library's
+machinery with x5ded's spellings preserved, not a rewrite), plus the
+help strings. Run the CLI tests and a `--help` smoke test for every
+`db-*` command. Commit:
+`cli: the adopted flag names are documented`.
+
+## Phase 4 — browser conversion
+
+**Step 4.1 — the capture adapter.** (subagent A) Add
+`x5ded/syxdblib.py` with `X5CaptureSource`:
+- The A+C sweep (`read_bank_dump("A")` = programs,
+  `read_bank_dump("C")` = combinations) in device order, each record
+  paired with its kind; the exchange is claimed before the first
+  request and released after the last (the one-session lock is the
+  exchange); the app's busy state is checked before claiming it; a
+  failed bank is named in `failures` as `(slot, sentence)` (the slots of
+  the failed bank, or a bank-level sentence) and the other bank is
+  still returned.
+- This adapter is synchronous, as the shared screen is: the local
+  screen's worker and `LoadingScreen` are gone, and the caller waits
+  for the sweep. Record that mechanism delta in the run log; the
+  device exchange and the busy fence are unchanged.
+- Each `CaptureItem` carries the favourites annotations copied at
+  capture time (`favorites.get(bank_id, slot)`, the 0-based key
+  `x5.favorites` uses and the local `_capture_annotations` already
+  read), with the no-annotation defaults for a slot with none.
+- `label()` returns `"device"`.
+Tests `tests/test_syxdblib_capture.py` with the existing fake/demo
+device doubles: both kinds inserted, one-time annotation copy, a refused
+bank named while the other lands, Bank G never requested, and the
+exchange released on every path. Commit:
+`syxdbui: the x5ded capture adapter`.
+
+**Step 4.2 — the sender adapter.** (subagent A) Add `X5Sender`:
+- Convert the frozen `SourceBank` into the app's existing hand-off —
+  `x5.sysex.SourceBank(index=0, kind=..., label="library selection",
+  records=tuple(LibraryRecord(function=..., kind, slot, record,
+  source=...)))` — and call `app.library_send(bank)`, so the existing
+  gate, destination backup, `WriteConfirmScreen` confirmations, import
+  worker, read-back verify and undo entry remain the only writer. No
+  second writer is introduced.
+- The destination is the row's stored `source_slot` when it is a valid
+  0–99 slot, falling back to the row's ordinal in id order — exactly
+  what the local `_build_send_source_bank` built. A bank holding two
+  kinds is a `ValueError` naming the reason (the shared screen already
+  refuses it; the adapter repeats the fence for direct callers). A
+  locked gate is a `ValueError` with the gate's own refusal.
+Tests `tests/test_syxdblib_send.py`: fake app records the hand-off;
+one pair per row; slots from provenance and ordinal; kinds produce the
+right dump function; gate refusal; single-kind refusal. Commit:
+`syxdbui: the x5ded sender adapter`.
+
+**Step 4.3 — the previewer adapter.** (subagent A) Add `X5Previewer`:
+- Main-thread gate check (a locked gate is `PREVIEW_REFUSED` with the
+  gate's sentence), exchange acquisition, edit-buffer load
+  (`load_program_edit_buffer`/`load_combination_edit_buffer`),
+  read-back (`current_program()`/`current_combination()`), and
+  classification: byte-identical is `PREVIEW_VERIFIED`; any difference
+  is `PREVIEW_MISMATCH` with the differing offsets named; a failed
+  exchange is `PREVIEW_FAILED`; a locked gate is `PREVIEW_REFUSED`.
+- The program read-back is honest about what is not known: x5ded's
+  `current_program()` is "the program the unit is on" and its behaviour
+  in edit mode has not been measured. Compare it when the reply is the
+  right width, classify mismatch with named offsets when it differs, and
+  never claim verified over a read-back that was absent or the wrong
+  size (that is a mismatch naming the reason). The first hardware pass
+  fills in what the unit actually returns.
+- Restore the play mode in a `finally` exactly as the local preview did;
+  audition only when the injected `autoplay()` says so, and report
+  `played` honestly; the device's `audition_notes` owns the note-offs.
+- This adapter is synchronous like the capture one; the local screen's
+  preview worker and token are gone, and the shared screen's
+  re-entry/timer guards cover the same debounce. Record the mechanism
+  delta.
+Tests `tests/test_syxdblib_preview.py` over the fake device for both
+kinds: all five outcomes, offsets named, mode restored on success and
+failure, exchange released, audition fired only when armed and never
+reported as played when it raised. Commit:
+`syxdbui: the x5ded previewer adapter`.
+
+**Step 4.4 — the screen construction module.** (subagent A) Add
+`x5ded/syxdbui.py` with `build_library_screen(app)`, mirroring
+ensqsqed's module:
+- Open the bound store when `app.library` is `None`
+  (`x5.syxdb.SyxLibrary()`), otherwise use the injected store/path
+  coerced by the shared screen.
+- Construct `X5CaptureSource`, `X5Sender`, `X5Previewer`, the
+  push-based `import_source` (opens `x5ded.transferui.FilePickerScreen`
+  at `app._import_folder`, reads `x5.sysex.read_library`, converts every
+  bank/record into a `SourceRow` with kind, slot, provenance
+  (`source_kind` from the extension, `source_path`, `source_label`) and
+  calls `app.screen.stage_import(rows)`; dismissal stages nothing;
+  read errors stage the message), and pass `ui_state_path=app._config_path`
+  and `ui_state_settings` = the module's one bound `Settings` (expose
+  the existing `x5/config.py` `_settings` through a small `settings()`
+  accessor; never build a second one and never fall back to the
+  library's default).
+- `row_note` renders the digest prefixes and the provenance the local
+  detail line showed; the shared table already carries `kind` and
+  `slot`, so no `extra_column` is needed unless the seam audit says
+  otherwise.
+- `x5ded/library.py` stays untouched in this step; the factory is
+  tested directly (`tests/test_syxdbui_wiring.py`): store coercion,
+  import push/dismiss/error staging, row conversion for both kinds,
+  owner settings, and the adapters wired. Commit:
+  `syxdbui: the library screen construction`.
+
+**Step 4.5a — TUI base and preview tests drive the shared screen.**
+(subagent A) Rewrite `tests/test_library_ui.py` and
+`tests/test_library_preview.py` to construct the shared screen with
+`build_library_screen(app)` and push it (`app.push_screen(...)`) in
+place of the `L` key, keeping every behavioural assertion the local
+tests made: annotation writes, search/view/sort, erase, ui-state
+persistence, the shared bindings, preview outcomes and audition,
+auto-preview debounce/screen-stack guard, and the coercion of a store,
+a path and `None`. The `L`-key assertions move to step 4.5d. Commit:
+`syxdbui: the base and preview TUI tests drive the shared screen`.
+
+**Step 4.5b — TUI capture and import tests drive the shared screen.**
+(subagent A) Same rewrite for `tests/test_library_ui_capture.py` and
+`tests/test_library_ui_import.py`: both banks captured with kinds,
+annotation copy, refused-bank naming, policy walk, keep-or-revert, the
+file picker push and `stage_import`, read errors, and the demo device's
+read-only behaviour. Commit:
+`syxdbui: the capture and import TUI tests drive the shared screen`.
+
+**Step 4.5c — TUI dedupe and send tests drive the shared screen.**
+(subagent A) Same rewrite for `tests/test_library_ui_dedupe.py` and
+`tests/test_library_ui_send.py`: the two-press report-then-walk, tier
+labels, annotation merge, the sender hand-off with the existing
+confirmations/read-back, and the gated refusals. Commit:
+`syxdbui: the dedupe and send TUI tests drive the shared screen`.
+
+**Step 4.5d — the app uses the shared screen.** (subagent B) Make
+`x5ded/library.py` a thin re-export of `x5ded.syxdbui` (`LibraryScreen =
+_SharedLibraryScreen`) and switch `X5dedApp.action_open_library` to
+`self.push_screen(build_library_screen(self))`. Keep the app's `L`
+binding and `KeyHints` legend. Convert the remaining `L`-key assertions
+in the TUI tests to the shared screen (same `type(...).__name__`
+assertion style) and update any AST/worker invariant that named the old
+module: the shared screen reads on the main thread and has no worker, so
+the assertion should say that. `make lint`, `make typecheck`,
+`make audit-deadcode` and the full suite green. Commit:
+`syxdbui: the browser is the library's LibraryScreen`.
+
+**Step 4.6 — conformance hook.** (subagent B) Wire
+`vinsynlib.conformance.check_library_screen` into x5ded's
+`tests/test_conformance.py` (and its devcheck/audit chain if one
+exists), asserting the library bindings are present, no family-key
+collisions, and `q`/`escape` close are allowed. Commit:
+`devchecks: the shared library screen conformance`.
+
+**Hardware pass 4.H (orchestrator).** Run ground rule 10 now that
+preview exists: full backup, capture counts, one gated send per kind
+with read-back verify, preview for both kinds with the read-back
+verdict, audition fired once, restore and verification. Record what the
+program edit-mode read-back returns in `x5ded:docs/RESOLUTION_NOTES.md`
+in a `docs:` commit on `syxdb-library`. If the unit is absent, record
+the skip and continue.
+
+## Phase 5 — shared `.sqs` reading
+
+**Step 5.1 — the container is the library's.** (subagent A)
+`x5/sysex.py` drops its container-level slicing (`_sqs_slices`, the
+FORM boundary walk) and delegates to `vinsynlib.sysex`: `is_sqs` for the
+sniff and `read_sqs_bytes` for the container. The instrument-level
+message decoding and the public `Library`/`SourceBank` shapes stay
+project-side. Use the library's raw-body seam (`SqsFile.bodies`, one
+entry per `BODY` chunk — the ensqsqed lesson) when fixed-slot decoding
+needs the body's own rules; do not re-slice the container locally. If
+the library's splitter disagrees with the legacy one on any fixture
+byte, obstacle rule: fix the library (with a library test), keep the
+fixtures as library tests too. `tests/test_sysex*.py`,
+`tests/test_cli_syxdb*.py` and the importer tests stay green against
+the same fixtures. Commit: `sqs: the container is the library's`.
+
+## Phase 6 — documentation
+
+**Step 6.1 — x5ded docs.** (subagent B) Add a short
+`docs/SYXDB-ADOPTION.md` recording that the store, codec facts, browser
+and `.sqs` reader are the vinsynlib library's, the git pin and why, the
+store migration, the (unchanged) ui-state keys, the flag-spelling
+preservation, and any accepted UX delta forced by the library's seams
+(the shared three-way view cycle, `escape` backing out a layer at a
+time, the library's policy labels/order, the shared `kind`/`slot`
+columns). Link it from `docs/SYXDB_PLAN.md`'s header as an "as adopted"
+note (do not rewrite the plan's history) and update `README.md` where it
+documents the library keys/flags. No version bump. Commit:
+`docs: the library-backed sysex-db`.
+
+**Step 6.2 — vinsynlib changelog/README.** (subagent B) Extend the
+existing "Unreleased" section (do not touch released sections) with the
+x5ded adoption and any seam added in Phase 1 or 4; update README only
+if a public module grew. Commit:
+`docs: the x5ded adoption in the library changelog`.
+
+## Phase 7 — final gates
+
+(orchestrator) Run both repos' full gate suites (ground rule 5), plus
+`make audit` where it can run offline and `uv run vulture src tests` in
+vinsynlib. Record the counts. Fix anything red via subagents (same
+chain, one fix per commit). Then run the complete pytest suites once
+more and record the exact passed/skipped counts for the report.
+
+## Phase 8 — final hardware regression (orchestrator)
+
+Repeat ground rule 10 as the final regression before review: a fresh
+full backup (new timestamp, never overwrite), the read capture, one
+gated send per kind with read-back verify, one preview per kind with
+read-back verify, the audition, the restore, and the read-back
+confirmation that A99 and C99 are byte-identical to the backup. Record
+the results.
+
+## Phase 9 — review and fixes
+
+**Step 9.1 — review (orchestrator + reviewers).** Run the
+`review branch` protocol on both branches (ground rule 12):
+- vinsynlib: `git diff sysex-db-lib...HEAD` (plus `git status` for
+  untracked files).
+- x5ded: `git diff sysex-db...HEAD` (plus `git status`).
+Read every changed file in full. Dispatch one reviewer subagent per
+repo (start at model A) plus one cross-cutting reviewer (start at a
+different family, e.g. `opencode-go/beam-free`) that specifically
+checks: digest parity against the golden literals, migration
+correctness against the real x5ded v1 fixture, the two-kind handling
+everywhere (capture, send, preview, dedupe), send/preview gating and
+read-back honesty, the main-thread/AST invariants, and any place a
+library seam was quietly re-fitted locally (a ground rule 8 violation
+that must be re-fed back). Findings are recorded with severity,
+file:line, rationale and a suggested fix. Deduplicate and triage; a
+finding may be declined only with a written reason.
+
+**Step 9.2…9.N — fix every finding.** (subagents, model A or B by
+weight, one finding per task where separable) Each fix is verified
+against the gates and committed in the repo it belongs to
+(`fix: <finding>`), library fixes on `sysex-db-lib-adopt` and pushed per
+ground rule 11, then the dependency is reinstalled and both repos' gates
+re-run before the next finding. If a fix introduces a new finding, fix
+that too. Re-run both full gate suites after the last fix and one final
+read-only hardware check. If the review found nothing, say so explicitly
+in the report.
+
+**Step 9.last — report and run log.** Append the complete run log
+(below), commit it on vinsynlib, push, and write the final report per
+ground rule 13. The x5ded branch stays local.
+
+---
+
+## Definition of done
+
+- [ ] x5ded's store is `vinsynlib.syxdb` bound to `X5Codec`; the local
+      SQL, schema, migration, digest and tier machinery is gone.
+- [ ] The codec's masks are the name plus the FX block, derived from
+      `x5.messages`/`x5.effects`; tiers are `full`/`fx-only`; digests
+      reproduce the frozen legacy literals.
+- [ ] An old local v1 `sysex-library.db` opens and migrates in place;
+      digests are not recomputed; both kinds survive.
+- [ ] Every `db-*` command keeps its spelling and behaves as before,
+      with the policy/selection machinery from the library.
+- [ ] The browser is the shared `LibraryScreen`, with x5ded's adapters
+      for capture (A+C, both kinds), send (existing planner/writer and
+      confirmations) and preview (both kinds, gated, honest read-back,
+      mode restored, audition opt-in).
+- [ ] The `.sqs` container is the library's.
+- [ ] Both repos' gates are green at or above baseline; both audits are
+      green or their offline failures are recorded.
+- [ ] Hardware verification passed twice (or its skip is recorded
+      verbatim); the backup paths and restore verdicts are in the run
+      log; `docs/RESOLUTION_NOTES.md` records the program read-back.
+- [ ] The review findings are fixed, and every fed-back library fix is
+      named.
+
+## Run log
+
+Append one line per step immediately; commit the log in vinsynlib with
+the step's library commit or, for a consumer-only step, with a
+`docs: run log` commit. A resumed run starts at the first un-completed
+step.
+
+| # | Date | Step | Model | Commit | Gates | Hardware | Status |
+|---|------|------|-------|--------|-------|----------|--------|
+| 0.1 | | environment + baselines | orchestrator | — | | | |
+| 0.2 | | prompt + branch | orchestrator | | | — | |
+| 0.3 | | dependency switch | | | | — | |
+| 1.1 | | legacy v1 fixture dumper | | | | — | |
+| 1.2 | | x5ded v1 migration | | | | — | |
+| 1.3 | | screen seam audit | | | | — | |
+| 2.1 | | codec skeleton | | | | — | |
+| 2.2 | | masks + golden digests | | | | — | |
+| 2.3 | | tier parity | | | | — | |
+| 2.4 | | thin store | | | | — | |
+| 2.5 | | store call sites | | | | — | |
+| 3.1 | | CLI policy | | | | — | |
+| 3.2 | | CLI docs | | | | — | |
+| 4.1 | | capture adapter | | | | — | |
+| 4.2 | | sender adapter | | | | — | |
+| 4.3 | | previewer adapter | | | | — | |
+| 4.4 | | screen construction | | | | — | |
+| 4.5a | | base/preview TUI tests | | | | — | |
+| 4.5b | | capture/import TUI tests | | | | — | |
+| 4.5c | | dedupe/send TUI tests | | | | — | |
+| 4.5d | | app screen swap | | | | — | |
+| 4.6 | | conformance | | | | — | |
+| 4.H | | hardware pass 1 | orchestrator | — | | | |
+| 5.1 | | sqs delegation | | | | — | |
+| 6.1 | | x5ded docs | | | | — | |
+| 6.2 | | vinsynlib docs | | | | — | |
+| 7 | | final gates | orchestrator | — | | — | |
+| 8 | | hardware pass 2 | orchestrator | — | | | |
+| 9.1 | | review | orchestrator + reviewers | — | | — | |
+| 9.2+ | | review fixes | | | | — | |
+| 9.last | | report | orchestrator | | | | |
+
+### Notes / deviations / fed-back library fixes
+
+(Append as they happen. This is the file the morning review reads first;
+it must let a reader reconstruct what changed, which model did it, what
+the unit actually answered, and why any deviation was taken.)
+
+- _template_: `step_id: what happened; which model chain position served
+  it; the commit; any fed-back library fix and its commit; any accepted
+  UX delta or skip, named verbatim._
+
+### Review findings and dispositions
+
+(Step 9.2+ records each finding with severity, disposition and the
+commit that fixed it; declined findings carry their written reason.)
