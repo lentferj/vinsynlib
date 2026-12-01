@@ -626,8 +626,8 @@ step.
 | 2.4 | 2026-12-01 | thin store | opencode-go/beam-free | ensqsqed 6aed1f7 | 1052p/12s | — | done |
 | 2.4a | 2026-12-01 | pin v1 fixture tool | opencode-go/beam-free | ensqsqed 9d0f2a0 | 1052p/12s | — | done |
 | 2.5 | 2026-12-01 | store call sites | opencode-go/beam-free | ensqsqed 752b433 | 1052p/12s | — | done |
-| 3.1 | | CLI policy | | | | — | |
-| 3.2 | | CLI docs | | | | — | |
+| 3.1 | 2026-12-01 | CLI policy | opencode-go/beam-free | ensqsqed a2171e7 | 1052p/12s | — | done |
+| 3.2 | 2026-12-01 | CLI docs | opencode-go/beam-free | ensqsqed b79e559 | 1052p/12s | — | done |
 | 4.1 | | adapters | | | | — | |
 | 4.2 | | screen swap | | | | — | |
 | 4.3 | | TUI tests | | | | — | |
