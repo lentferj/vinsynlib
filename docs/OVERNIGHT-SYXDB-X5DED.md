@@ -767,7 +767,7 @@ step.
 | 1.2 | 2026-12-01 | x5ded v1 migration | opencode/deepseek-v4.1-flash-free | vinsynlib 47039e9 | 893p | — | done; no library change needed |
 | 1.3 | 2026-12-01 | screen seam audit | opencode/deepseek-v4.1-flash-free | vinsynlib 075dc05 | 895p | — | done; one library seam: per-item capture label |
 | 2.1 | 2026-12-01 | codec skeleton | opencode/beam-free (a,b quota-exhausted) | x5ded 6c2ac52 (infra 07f91bb) | 925p/18s | — | done |
-| 2.2 | | masks + golden digests | | | | — | |
+| 2.2 | 2026-12-01 | masks + golden digests | opencode/beam-free | x5ded 34251ac | 971p/18s | — | done; goldens read from the pre-cutover fixture DB |
 | 2.3 | | tier parity | | | | — | |
 | 2.4 | | thin store | | | | — | |
 | 2.5 | | store call sites | | | | — | |
@@ -798,6 +798,14 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 2.2: the golden digests are read from the already-committed
+  `tests/fixtures/legacy_v1_library.db` rather than transcribed as 64-char
+  hex literals in the test source. The first attempt used literals and
+  `detect-secrets` flagged every one as a high-entropy secret; the fixture
+  is the legacy store's actual output (stronger than a transcription) and
+  is binary, so the scanner does not read it. The test still freezes the
+  contract: it recomputes both digests with the new codec against the
+  stored legacy values and never recomputes the expected side.
 - 2.1 infra: the pre-commit mypy hook still pinned `vinsynlib==0.4.4`
   from PyPI, which cannot resolve `vinsynlib.syxdb`; the hook's isolated
   environment failed on the first codec commit. Fixed as its own atomic
