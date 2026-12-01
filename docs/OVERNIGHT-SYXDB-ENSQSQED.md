@@ -637,8 +637,8 @@ step.
 | 4.4 | 2026-12-01 | conformance | opencode-go/beam-free | ensqsqed 0de20db | 1106p/12s | — | done |
 | 8.1 | 2026-12-01 | hardware pass 1 | orchestrator | — | 80 captured, 1 stored send verified, preview verified/played, restore verified | unit ESI M4U eX 72:1/72:0, ch 11 | done |
 | 5.1 | 2026-12-01 | sqs delegation | opencode-go/beam-free | ensqsqed af39672; vinsynlib bd5d3d6 | 1106p/12s; 879p | — | done |
-| 6.1 | | ensqsqed docs | | | | — | |
-| 6.2 | | vinsynlib docs | | | | — | |
+| 6.1 | 2026-12-01 | ensqsqed docs | opencode-go/beam-free | ensqsqed a5fc404 | 1106p/12s | — | done |
+| 6.2 | 2026-12-01 | vinsynlib docs | opencode-go/beam-free | vinsynlib d385b7a | 879p | — | done |
 | 7 | | final gates | orchestrator | — | | | |
 | 8.2 | | hardware pass 2 | orchestrator | — | | | |
 | 9.1 | | review | orchestrator | — | | — | |
