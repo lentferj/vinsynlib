@@ -766,7 +766,7 @@ step.
 | 1.1 | 2026-12-01 | legacy v1 fixture dumper | opencode/deepseek-v4.1-flash-free | x5ded 9329b05 | 903p/18s; sha256 46b6c218 stable | — | done; 6 rows, both kinds, 1 full + 1 fx-only pair |
 | 1.2 | 2026-12-01 | x5ded v1 migration | opencode/deepseek-v4.1-flash-free | vinsynlib 47039e9 | 893p | — | done; no library change needed |
 | 1.3 | 2026-12-01 | screen seam audit | opencode/deepseek-v4.1-flash-free | vinsynlib 075dc05 | 895p | — | done; one library seam: per-item capture label |
-| 2.1 | | codec skeleton | | | | — | |
+| 2.1 | 2026-12-01 | codec skeleton | opencode/beam-free (a,b quota-exhausted) | x5ded 6c2ac52 (infra 07f91bb) | 925p/18s | — | done |
 | 2.2 | | masks + golden digests | | | | — | |
 | 2.3 | | tier parity | | | | — | |
 | 2.4 | | thin store | | | | — | |
@@ -798,6 +798,14 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 2.1 infra: the pre-commit mypy hook still pinned `vinsynlib==0.4.4`
+  from PyPI, which cannot resolve `vinsynlib.syxdb`; the hook's isolated
+  environment failed on the first codec commit. Fixed as its own atomic
+  commit (`deps: the pre-commit mypy env follows the vinsynlib pin`,
+  x5ded 07f91bb) rather than `--no-verify`: the hook now names the same
+  adoption-branch URL as `pyproject.toml`. `opencode/deepseek-v4.1-flash-free`
+  and `opencode/hy4-flash-free` both answered "Free usage limit reached",
+  so the chain served 2.1 from `opencode/beam-free`.
 - 1.3: every shared seam expresses x5ded's browser except one — a
   two-bank capture sweep could not carry per-item provenance, because
   `CaptureItem` had only a single sweep label. Added the optional
