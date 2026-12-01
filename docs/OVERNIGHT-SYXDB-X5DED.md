@@ -103,7 +103,8 @@ feed it back so it can be fixed in the library.**
 
    a. `opencode/deepseek-v4.1-flash-free`
    b. `opencode/hy4-flash-free`
-   c. `opencode/beam-free`
+   c. ~~`opencode/beam-free`~~ — **deprecated mid-run (2026-12-01, step
+      2.3); skip it.**
    d. `opencode/iceman-free`
    e. `opencode-go/beam-free`
    f. `opencode-go/iceman-contributor-free`
@@ -768,7 +769,7 @@ step.
 | 1.3 | 2026-12-01 | screen seam audit | opencode/deepseek-v4.1-flash-free | vinsynlib 075dc05 | 895p | — | done; one library seam: per-item capture label |
 | 2.1 | 2026-12-01 | codec skeleton | opencode/beam-free (a,b quota-exhausted) | x5ded 6c2ac52 (infra 07f91bb) | 925p/18s | — | done |
 | 2.2 | 2026-12-01 | masks + golden digests | opencode/beam-free | x5ded 34251ac | 971p/18s | — | done; goldens read from the pre-cutover fixture DB |
-| 2.3 | | tier parity | | | | — | |
+| 2.3 | 2026-12-01 | tier parity | opencode/iceman-free (c deprecated) | x5ded 29b4782 | 982p/18s | — | done; full + fx-only pairs pinned |
 | 2.4 | | thin store | | | | — | |
 | 2.5 | | store call sites | | | | — | |
 | 3.1 | | CLI policy | | | | — | |
@@ -798,6 +799,12 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 2.3: `opencode/beam-free` was deprecated by the provider between steps
+  2.2 and 2.3 ("Model beam-free has been deprecated"); the chain skipped
+  it and `opencode/iceman-free` served 2.3. `opencode/deepseek-v4.1-flash-free`
+  and `opencode/hy4-flash-free` remain quota-exhausted. The fixture's
+  program pair (1,3) is full and the combination pair (4,6) is fx-only;
+  `find_matches` reproduces both, including rename+FX as fx-only.
 - 2.2: the golden digests are read from the already-committed
   `tests/fixtures/legacy_v1_library.db` rather than transcribed as 64-char
   hex literals in the test source. The first attempt used literals and
