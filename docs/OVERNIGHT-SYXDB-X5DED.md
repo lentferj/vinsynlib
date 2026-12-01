@@ -770,7 +770,7 @@ step.
 | 2.1 | 2026-12-01 | codec skeleton | opencode/beam-free (a,b quota-exhausted) | x5ded 6c2ac52 (infra 07f91bb) | 925p/18s | — | done |
 | 2.2 | 2026-12-01 | masks + golden digests | opencode/beam-free | x5ded 34251ac | 971p/18s | — | done; goldens read from the pre-cutover fixture DB |
 | 2.3 | 2026-12-01 | tier parity | opencode/iceman-free (c deprecated) | x5ded 29b4782 | 982p/18s | — | done; full + fx-only pairs pinned |
-| 2.4 | | thin store | | | | — | |
+| 2.4 | 2026-12-01 | thin store | opencode/iceman-free | x5ded f9b41f8 | 982p/18s | — | done; wrapper keeps `get()->None` and `with_tiers()` |
 | 2.5 | | store call sites | | | | — | |
 | 3.1 | | CLI policy | | | | — | |
 | 3.2 | | CLI docs | | | | — | |
@@ -799,6 +799,15 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 2.4: the thin module keeps the project's spellings as a wrapper, not a
+  subclass: the shared `get()` is used internally by `discard(merge_into=)`
+  and must keep raising `KeyError`, while x5ded's callers and tests spell a
+  missing row as `None`. Two test assertions were re-spelled, not dropped:
+  the unknown-kind message is now the library's, and a human-supplied name
+  is now stripped at both ends (product code never passes one). The schema
+  assertions gained `extra_digest`/`records_kind_extra` because that is the
+  shared table. `default_path()` verified as
+  `~/.local/share/x5ded/sysex-library.db`, beside `favorites.db`.
 - 2.3: `opencode/beam-free` was deprecated by the provider between steps
   2.2 and 2.3 ("Model beam-free has been deprecated"); the chain skipped
   it and `opencode/iceman-free` served 2.3. `opencode/deepseek-v4.1-flash-free`
