@@ -751,9 +751,9 @@ step.
 
 | # | Date | Step | Model | Commit | Gates | Hardware | Status |
 |---|------|------|-------|--------|-------|----------|--------|
-| 0.1 | | environment + baselines | orchestrator | — | | | |
-| 0.2 | | prompt + branch | orchestrator | | | — | |
-| 0.3 | | dependency switch | | | | — | |
+| 0.1 | 2026-12-01 | environment + baselines | orchestrator | — | x5ded 903p/18s; vinsynlib 889p; unit U2MIDI Pro 56:0, ch 3 | — | done |
+| 0.2 | 2026-12-01 | prompt + branch | orchestrator | vinsynlib f83f8c1 | pushed adopt branch; x5ded `syxdb-library` from b8de3a1 | — | done |
+| 0.3 | 2026-12-01 | dependency switch | opencode/hy4-flash-free | x5ded b528a00 | 903p/18s; lint+type green; vinsynlib 0.4.5 @ f83f8c1 | — | done |
 | 1.1 | | legacy v1 fixture dumper | | | | — | |
 | 1.2 | | x5ded v1 migration | | | | — | |
 | 1.3 | | screen seam audit | | | | — | |
@@ -784,6 +784,10 @@ step.
 | 9.last | | report | orchestrator | | | | |
 
 ### Notes / deviations / fed-back library fixes
+
+- 0.3: the `Makefile` `audit-vulns` comment still says vinsynlib is "an
+  index dependency now (it is on PyPI)"; that is stale under the branch
+  pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
 (Append as they happen. This is the file the morning review reads first;
 it must let a reader reconstruct what changed, which model did it, what
