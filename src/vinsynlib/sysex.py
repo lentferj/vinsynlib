@@ -204,6 +204,8 @@ class SqsFile:
     native_bodies: int = 0
     mixed_bodies: int = 0
     banks: list[bytes] = field(default_factory=list)
+    dialect: str = DIALECT_BANKED
+    dropped: int = 0
     #: The raw ``BODY`` contents of a banked container, in file order, one
     #: entry per ``BODY`` chunk (so a ``FORM`` carrying several bodies yields
     #: several entries, where :attr:`banks` would concatenate them).  Exposed
@@ -211,10 +213,10 @@ class SqsFile:
     #: concatenated SysEx stream -- ENSONIQ's 80-slot single-sound dump, for
     #: example -- can decode by the body's own rules instead of the stream
     #: extraction above.  The listed dialect has no body concept and reports
-    #: an empty list.
+    #: an empty list.  Appended after ``dialect``/``dropped`` because it is
+    #: the newest field: an older positional construction keeps its meaning
+    #: instead of silently shifting those two into the body list.
     bodies: list[bytes] = field(default_factory=list)
-    dialect: str = DIALECT_BANKED
-    dropped: int = 0
 
 
 @dataclass(frozen=True)
@@ -446,7 +448,12 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
             "data, which this family cannot decode" + skipped
         )
     return SqsFile(
-        b"".join(pieces), native, mixed, banks, bodies, DIALECT_BANKED
+        stream=b"".join(pieces),
+        native_bodies=native,
+        mixed_bodies=mixed,
+        banks=banks,
+        dialect=DIALECT_BANKED,
+        bodies=bodies,
     )
 
 
@@ -481,7 +488,13 @@ def _read_listed(data: bytes, signatures: list[int]) -> SqsFile:
             banks[index].extend(data[start:end])
     listed_banks = [bytes(bank) for bank in banks]
     return SqsFile(
-        b"".join(pieces), 0, 0, listed_banks, [], DIALECT_LISTED, dropped
+        stream=b"".join(pieces),
+        native_bodies=0,
+        mixed_bodies=0,
+        banks=listed_banks,
+        dialect=DIALECT_LISTED,
+        dropped=dropped,
+        bodies=[],
     )
 
 
