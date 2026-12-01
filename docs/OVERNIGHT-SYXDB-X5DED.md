@@ -322,7 +322,9 @@ literals inside the test. Assert: the migration stamps
 annotations intact, `extra_digest == ""` for every row, every stored
 `sound_digest`/`full_digest` is unchanged and recomputing with the
 codec reproduces each stored digest, both kinds are readable, a second
-open is idempotent (file digest unchanged after the first migration),
+open is idempotent (same rows, same digests, `extra_digest` present
+exactly once, `user_version` still 1 — do not assert raw file bytes:
+the store's WAL/header touch changes them on every open),
 and an unrelated v1 shape is still refused. If the migration refuses or
 a digest does not reproduce, fix the library per ground rule 8 (the
 migration or the adopter fence), not the fixture. Commit:
@@ -754,8 +756,8 @@ step.
 | 0.1 | 2026-12-01 | environment + baselines | orchestrator | — | x5ded 903p/18s; vinsynlib 889p; unit U2MIDI Pro 56:0, ch 3 | — | done |
 | 0.2 | 2026-12-01 | prompt + branch | orchestrator | vinsynlib f83f8c1 | pushed adopt branch; x5ded `syxdb-library` from b8de3a1 | — | done |
 | 0.3 | 2026-12-01 | dependency switch | opencode/hy4-flash-free | x5ded b528a00 | 903p/18s; lint+type green; vinsynlib 0.4.5 @ f83f8c1 | — | done |
-| 1.1 | | legacy v1 fixture dumper | | | | — | |
-| 1.2 | | x5ded v1 migration | | | | — | |
+| 1.1 | 2026-12-01 | legacy v1 fixture dumper | opencode/deepseek-v4.1-flash-free | x5ded 9329b05 | 903p/18s; sha256 46b6c218 stable | — | done; 6 rows, both kinds, 1 full + 1 fx-only pair |
+| 1.2 | 2026-12-01 | x5ded v1 migration | opencode/deepseek-v4.1-flash-free | vinsynlib 47039e9 | 893p | — | done; no library change needed |
 | 1.3 | | screen seam audit | | | | — | |
 | 2.1 | | codec skeleton | | | | — | |
 | 2.2 | | masks + golden digests | | | | — | |
@@ -789,7 +791,12 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
-(Append as they happen. This is the file the morning review reads first;
+- 1.2: the adopter fence accepts x5ded's fixture exactly as it stands; no
+  library fix was needed, and all six digests reproduced. The fence raises
+  `NotImplementedError` (not `ValueError`) for an unrecognised older shape;
+  the new test asserts the library's documented refusal type. The fixture
+  also confirms the full + fx-only pairs and the two-kind read.
+  (Append as they happen. This is the file the morning review reads first;
 it must let a reader reconstruct what changed, which model did it, what
 the unit actually answered, and why any deviation was taken.)
 
