@@ -640,7 +640,7 @@ step.
 | 6.1 | 2026-12-01 | ensqsqed docs | opencode-go/beam-free | ensqsqed a5fc404 | 1106p/12s | — | done |
 | 6.2 | 2026-12-01 | vinsynlib docs | opencode-go/beam-free | vinsynlib d385b7a | 879p | — | done |
 | 7 | | final gates | orchestrator | — | | | |
-| 8.2 | | hardware pass 2 | orchestrator | — | | | |
+| 8.2 | 2026-12-01 | hardware pass 2 | orchestrator | — | 80 captured, permanent send ok, preview verified/played, restore byte-identical | unit ESI M4U eX 72:1/72:0, ch 11 | done |
 | 9.1 | | review | orchestrator | — | | — | |
 | 9.2+ | | review fixes | | | | — | |
 | 9.last | | report | orchestrator | | | | |
@@ -725,3 +725,11 @@ step.
 - 5.1: `test_malformed_no_form` now reads a FORM-less LIST as the
   library's valid empty listed container (`read_sqs == []`) instead of
   raising; the library's documented listed-dialect rule is the truth.
+- 8.2 hardware pass (final regression, unit ESI M4U eX): fresh full
+  backup `/home/lentferj/temp/sqr_backup/everything_20261201-152052.syx`
+  (68,627 bytes) + CARDA/CARDB + labels; focused INT backup
+  `~/temp/ensq-syxdb-adopt-20261201b/int_pre_test.syx`. `db-capture`
+  inserted 80 with 3 warnings; permanent `db-send --sound 80=0` verified
+  `INT slot 00: ok`; `EnsPreviewer` returned `verified`, `played=True`;
+  permanent `store_sound_slots` restore verified, empty diff and a fresh
+  bank read byte-identical. Definition-of-done gate: passed twice.
