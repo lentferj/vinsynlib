@@ -773,7 +773,7 @@ step.
 | 2.4 | 2026-12-01 | thin store | opencode/iceman-free | x5ded f9b41f8 | 982p/18s | — | done; wrapper keeps `get()->None` and `with_tiers()` |
 | 2.5 | 2026-12-01 | store call sites | opencode/iceman-free | — (no change needed) | 88 CLI tests; lint/type/vulture green | — | done; all non-browser calls already use the public API |
 | 3.1 | 2026-12-01 | CLI policy | opencode/iceman-free | x5ded db3cb3d | 982p/18s | — | done; add_cli + apply_policy; warn-and-insert kept |
-| 3.2 | | CLI docs | | | | — | |
+| 3.2 | 2026-12-01 | CLI docs | opencode/iceman-free | x5ded 2cb4cd6 | 88 CLI tests; lint/type green | — | done; as-adopted note, no help changes |
 | 4.1 | | capture adapter | | | | — | |
 | 4.2 | | sender adapter | | | | — | |
 | 4.3 | | previewer adapter | | | | — | |
