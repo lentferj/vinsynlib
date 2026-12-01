@@ -1976,6 +1976,11 @@ class LibraryScreen(ModalScreen[None]):
                     slot=row.source_slot,
                     favourite=bool(row.favourite),
                     rating=int(row.rating),
+                    tags=row.tags,
+                    note=row.note,
+                    source_kind=row.source_kind,
+                    source_label=row.source_label,
+                    source_path=row.source_path,
                 )
                 for row in rows
             ),

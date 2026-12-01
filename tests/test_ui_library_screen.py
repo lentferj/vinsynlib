@@ -2217,6 +2217,16 @@ async def test_i_hands_a_single_kind_bank_to_the_handler() -> None:
         assert bank.rows[1].rating == 3
         assert bank.rows[2].rating == 5
         assert bank.rows[0].record == b"AB\x01\x02\x03"
+        # The annotations and provenance travel with the bank too: a
+        # receiving screen can re-insert or re-label the row without
+        # reaching back into the store.
+        assert bank.rows[0].tags == "warm"
+        assert bank.rows[0].note == "first"
+        assert bank.rows[0].source_kind == "file"
+        assert bank.rows[0].source_path == "patches/a.syx"
+        assert bank.rows[1].source_kind == "bank"
+        assert bank.rows[2].source_kind == "device"
+        assert bank.rows[2].source_label == "USER"
         assert app.last_status == "handed 3 row(s) to the sender"
         assert app.last_status_refused is False
         # The handler opens its own screens; the library stays put.
