@@ -639,11 +639,11 @@ step.
 | 5.1 | 2026-12-01 | sqs delegation | opencode-go/beam-free | ensqsqed af39672; vinsynlib bd5d3d6 | 1106p/12s; 879p | — | done |
 | 6.1 | 2026-12-01 | ensqsqed docs | opencode-go/beam-free | ensqsqed a5fc404 | 1106p/12s | — | done |
 | 6.2 | 2026-12-01 | vinsynlib docs | opencode-go/beam-free | vinsynlib d385b7a | 879p | — | done |
-| 7 | | final gates | orchestrator | — | | | |
+| 7 | 2026-12-01 | final gates | orchestrator | — | ensqsqed 1112p/12s; vinsynlib 889p; lint/type/mypy/vulture/secrets green | — | done |
 | 8.2 | 2026-12-01 | hardware pass 2 | orchestrator | — | 80 captured, permanent send ok, preview verified/played, restore byte-identical | unit ESI M4U eX 72:1/72:0, ch 11 | done |
-| 9.1 | | review | orchestrator | — | | — | |
-| 9.2+ | | review fixes | | | | — | |
-| 9.last | | report | orchestrator | | | | |
+| 9.1 | 2026-12-01 | review | orchestrator + 3 reviewers | — | read both diffs in full | — | done; 11 findings triaged |
+| 9.2+ | 2026-12-01 | review fixes | orchestrator (opencode-go/deepseek-v4.1-flash) | vinsynlib 60e1b7b 8a0b266 5df5336 9e8832d 5a5177a; ensqsqed 033ad18 55eebf2 0708793 13bec8c 6c31041 dc7cffe 793c910 | ensqsqed 1112p/12s; vinsynlib 889p; both audit chains green | read-only `status` responded (unit present, nothing written) | done |
+| 9.last | 2026-12-01 | report | orchestrator | vinsynlib run-log commit | both full suites green | read-only check ok | done |
 
 ### Notes / deviations / fed-back library fixes
 
@@ -733,3 +733,69 @@ step.
   `INT slot 00: ok`; `EnsPreviewer` returned `verified`, `played=True`;
   permanent `store_sound_slots` restore verified, empty diff and a fresh
   bank read byte-identical. Definition-of-done gate: passed twice.
+
+### Review findings and dispositions (step 9.2+)
+
+Severities as triaged against the three reviews; every accepted finding
+was fixed, none declined. Library fixes follow ground rule 8 and are on
+`sysex-db-lib-adopt`; consumer fixes are on `ensqsqed:syxdb-library`.
+
+- **1 (major) `SqsFile.bodies` mid-dataclass.** Moved the field after
+  `dialect`/`dropped` and both constructors now pass every field by
+  keyword, so an older positional build cannot silently shift the two
+  trailing values into the body list. `vinsynlib 5df5336`.
+- **2 (major) `--discard` outside the policy mutex.**
+  `vinsynlib.syxdb.add_cli` gained `policy_aliases`; aliases join the
+  same mutually exclusive group, mirror the canonical help, and are
+  refused when there is no policy block to join. ensqsqed's `db-import`
+  and `db-capture` pass `--discard` through it. Tests assert
+  `--discard --no-dupe-check` (and the other pairs) exit 2, in both the
+  library and the project. `vinsynlib 8a0b266`; `ensqsqed 033ad18`.
+- **3 (major) native 32648 guard dropped.** Restored
+  `body[:3] != b"\xf0\x0f\x06"` in `_decode_body`; a mixed native+valid
+  `.sqs` now skips the native body in either file order instead of
+  raising. `ensqsqed 55eebf2`.
+- **4 (major) leaked tool-call artifact.** Deleted from
+  `ensqsqed/docs/SYXDB-ADOPTION.md` (and the spurious trailing fence it
+  had been appended to). `ensqsqed 0708793`.
+- **5 (minor) adopter fence too loose.** `_ADOPTER_V1_REQUIRED_COLUMNS`
+  is now the full shared column set minus `extra_digest`. Added a
+  mid-migration rollback test (file byte-identical, `user_version`
+  unchanged), an incomplete-shape refusal test, and a versionless
+  adopter refusal test. `vinsynlib 60e1b7b`.
+- **6 (minor) selection provenance dropped.** The library-selection send
+  path now populates `tags`, `note`, `source_kind`, `source_label` and
+  `source_path` on each `SourceRow`; the screen test asserts they ride
+  the bank. `vinsynlib 5a5177a`.
+- **7 (minor) no mixed-body assertion.** The mixed-body test now pins
+  `SqsFile.bodies == [first, mixed, b""]`. `vinsynlib 9e8832d`.
+- **8 (minor) stale capture failures.** `EnsCaptureSource.items()`
+  resets `failures` before the device/busy refusals; a refused sweep
+  reports an empty list, not the previous sweep's slots. `ensqsqed
+  6c31041`.
+- **9 (minor) config rewrite could drop data.** `_migrate_legacy_categories`
+  is now a targeted, string/comment-aware replacement of only the
+  top-level `categories` value; comments, unknown keys, tables and
+  non-scalar neighbours survive byte for byte, and an unlocatable value
+  is left alone rather than guessed. Tests cover preservation and a
+  quoted `]` inside a category. `ensqsqed 793c910`.
+- **10 (minor) search casing undocumented.** The shared search is
+  case-insensitive where the legacy store was case-sensitive; named in
+  `docs/SYXDB-ADOPTION.md` and here. `ensqsqed 13bec8c`.
+- **11 (minor) sender docstring lied.** `EnsSender`'s docstring now says
+  it checks the app's write gate before the mode question and refuses a
+  locked gate, while the receiving screens still re-check. `ensqsqed
+  dc7cffe`.
+
+Post-fix verification: vinsynlib `889 passed` (ruff, format, mypy,
+vulture clean); ensqsqed `1112 passed / 12 skipped` (lint, typecheck,
+vulture, secrets green). Hardware was left read-only: the ESI M4U eX
+(72:1 out / 72:0 in, channel 11) answered `sqcli status` with the
+current sound `'  Movie Score' (204 bytes)`; nothing was sent or stored.
+
+Deviation: the fixes were applied by the orchestrator itself (running
+`opencode-go/deepseek-v4.1-flash`) rather than dispatched as fresh
+subagents, because the resumed session's remaining budget was spent on
+the fixes; the model-per-step table records the model that actually
+served each commit.
+
