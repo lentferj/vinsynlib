@@ -497,7 +497,9 @@ help strings. Run the CLI tests and a `--help` smoke test for every
 - Each `CaptureItem` carries the favourites annotations copied at
   capture time (`favorites.get(bank_id, slot)`, the 0-based key
   `x5.favorites` uses and the local `_capture_annotations` already
-  read), with the no-annotation defaults for a slot with none.
+  read), with the no-annotation defaults for a slot with none, and its
+  own `source_label=f"device {bank_id}"` (the library seam added in
+  step 1.3) so an A+C sweep keeps its per-bank provenance.
 - `label()` returns `"device"`.
 Tests `tests/test_syxdblib_capture.py` with the existing fake/demo
 device doubles: both kinds inserted, one-time annotation copy, a refused
@@ -593,9 +595,14 @@ a path and `None`. The `L`-key assertions move to step 4.5d. Commit:
 **Step 4.5b — TUI capture and import tests drive the shared screen.**
 (subagent A) Same rewrite for `tests/test_library_ui_capture.py` and
 `tests/test_library_ui_import.py`: both banks captured with kinds,
-annotation copy, refused-bank naming, policy walk, keep-or-revert, the
-file picker push and `stage_import`, read errors, and the demo device's
-read-only behaviour. Commit:
+annotation copy, per-bank `source_label`, refused-bank naming, policy
+walk, keep-or-revert, the file picker push and `stage_import`, read
+errors, and the demo device's read-only behaviour. The shared screen
+reads the sweep eagerly on the `c` press, before the duplicate question
+(its documented contract, which ensqsqed's adapter already follows), so
+the local `test_cancel_at_the_policy_screen_reads_nothing` re-spells
+`device.reads == []` as "the store is untouched and the status says
+`capture cancelled`" (step 1.3's recorded delta). Commit:
 `syxdbui: the capture and import TUI tests drive the shared screen`.
 
 **Step 4.5c — TUI dedupe and send tests drive the shared screen.**
@@ -758,7 +765,7 @@ step.
 | 0.3 | 2026-12-01 | dependency switch | opencode/hy4-flash-free | x5ded b528a00 | 903p/18s; lint+type green; vinsynlib 0.4.5 @ f83f8c1 | — | done |
 | 1.1 | 2026-12-01 | legacy v1 fixture dumper | opencode/deepseek-v4.1-flash-free | x5ded 9329b05 | 903p/18s; sha256 46b6c218 stable | — | done; 6 rows, both kinds, 1 full + 1 fx-only pair |
 | 1.2 | 2026-12-01 | x5ded v1 migration | opencode/deepseek-v4.1-flash-free | vinsynlib 47039e9 | 893p | — | done; no library change needed |
-| 1.3 | | screen seam audit | | | | — | |
+| 1.3 | 2026-12-01 | screen seam audit | opencode/deepseek-v4.1-flash-free | vinsynlib 075dc05 | 895p | — | done; one library seam: per-item capture label |
 | 2.1 | | codec skeleton | | | | — | |
 | 2.2 | | masks + golden digests | | | | — | |
 | 2.3 | | tier parity | | | | — | |
@@ -791,6 +798,16 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 1.3: every shared seam expresses x5ded's browser except one — a
+  two-bank capture sweep could not carry per-item provenance, because
+  `CaptureItem` had only a single sweep label. Added the optional
+  `CaptureItem.source_label` (the item's own label wins; a row that
+  names none keeps `CaptureSource.label`) with tests in both library
+  test modules; `vinsynlib 075dc05`. No other seam is missing. Accepted
+  deltas: the shared capture reads the sweep on the `c` press, before
+  the duplicate question (eager-read contract); dedupe is two-press;
+  `q` closes outright; the shared table/detail columns and policy
+  wording are the library's; preview is synchronous.
 - 1.2: the adopter fence accepts x5ded's fixture exactly as it stands; no
   library fix was needed, and all six digests reproduced. The fence raises
   `NotImplementedError` (not `ValueError`) for an unrecognised older shape;
