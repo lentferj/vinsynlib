@@ -493,3 +493,99 @@ def test_a_newer_file_is_still_refused(tmp_path: Path) -> None:
 
     assert path.read_bytes() == before
     assert _version_of(path) == 2
+
+
+def test_a_v1_file_missing_a_shared_column_is_refused(tmp_path: Path) -> None:
+    """The whole shared shape minus the new digest column is the reader.
+
+    An unfinished v1 table -- one that lacks, say, ``tags`` -- is not an
+    adopter's store. Adopting it would add ``extra_digest`` and then read
+    the missing column as if every row had written it empty, turning a
+    broken file into a plausible one.
+    """
+    path = tmp_path / "incomplete-v1.db"
+    with _raw(path) as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute(
+            """
+            CREATE TABLE records (
+                id           INTEGER PRIMARY KEY,
+                kind         TEXT    NOT NULL DEFAULT 'sound',
+                record       BLOB    NOT NULL,
+                name         TEXT    NOT NULL DEFAULT '',
+                name_key     TEXT    NOT NULL DEFAULT '',
+                sound_digest TEXT    NOT NULL DEFAULT '',
+                full_digest  TEXT    NOT NULL DEFAULT '',
+                source_kind  TEXT    NOT NULL DEFAULT '',
+                source_path  TEXT    NOT NULL DEFAULT '',
+                source_slot  INTEGER,
+                source_label TEXT    NOT NULL DEFAULT '',
+                imported_at  REAL    NOT NULL DEFAULT 0,
+                favourite    INTEGER NOT NULL DEFAULT 0,
+                rating       INTEGER NOT NULL DEFAULT 0,
+                note         TEXT    NOT NULL DEFAULT '',
+                active       INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        con.execute("PRAGMA user_version = 1")
+        con.commit()
+    before = path.read_bytes()
+
+    with pytest.raises(NotImplementedError, match="older"):
+        SyxLibrary(str(path))
+
+    assert path.read_bytes() == before
+    assert _version_of(path) == 1
+    assert "extra_digest" not in _columns_of(path)
+
+
+def test_a_versionless_adopter_shaped_file_is_refused(tmp_path: Path) -> None:
+    """The shape alone does not adopt a file; the v1 stamp is required too.
+
+    A file with the adopter columns but no ``user_version`` is not one this
+    build wrote or migrated. The version picks the migration, and zero has
+    never been an adopter's stamp, so it stays the versionless refusal.
+    """
+    path = tmp_path / "unstamped.db"
+    _build_v1_store(path)
+    with _raw(path) as con:
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+    before = path.read_bytes()
+
+    with pytest.raises(RuntimeError, match="no schema stamp"):
+        SyxLibrary(str(path))
+
+    assert path.read_bytes() == before
+    assert _version_of(path) == 0
+    assert "extra_digest" not in _columns_of(path)
+
+
+def test_a_failed_adopter_migration_rolls_back_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure after the ALTER leaves the file as it was read.
+
+    The migration opens its own transaction because DDL is not wrapped by
+    sqlite3's implicit one. The index statement is made to fail after the
+    column has been added: the column must be gone again, and neither the
+    stamp nor a byte of the file may say the migration ran.
+    """
+    import vinsynlib.syxdb as syxdb_module
+
+    path = tmp_path / "halfway.db"
+    _build_v1_store(path)
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        syxdb_module,
+        "_CREATE_KIND_EXTRA",
+        "CREATE INDEX records_kind_extra ON records (no_such_column)",
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="no_such_column"):
+        SyxLibrary(str(path))
+
+    assert path.read_bytes() == before
+    assert _version_of(path) == 1
+    assert "extra_digest" not in _columns_of(path)

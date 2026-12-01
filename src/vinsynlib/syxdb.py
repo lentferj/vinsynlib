@@ -136,19 +136,32 @@ _NANOSYNED_SCHEMA_VERSION = 3
 #: is what marks the shape as migratable.
 _ADOPTER_V1_SCHEMA_VERSION = 1
 
-#: The smallest column set every adopter v1 store carried. A superset is
-#: accepted on purpose: ensqsqed reserved an extra ``tier`` column, and a
-#: migration that demanded an exact set would refuse the very file it was
-#: written for. The set is the part all adopters agreed on, so it is also
-#: the part that says the file is theirs rather than a stranger's.
+#: The shared record columns every adopter v1 store carried, minus
+#: ``extra_digest`` -- the one column the shared module added afterwards.
+#: A superset is accepted on purpose: ensqsqed reserved an extra ``tier``
+#: column, and a migration that demanded an exact set would refuse the very
+#: file it was written for. The missing column is not the whole discriminator
+#: any more: a v1 table has to carry the rest of the shared shape too, so an
+#: unfinished or unrelated ``records`` table is refused rather than adopted
+#: and then read as if its missing columns were empty text.
 _ADOPTER_V1_REQUIRED_COLUMNS = frozenset(
     {
+        "id",
         "kind",
         "record",
         "name",
         "name_key",
         "sound_digest",
         "full_digest",
+        "source_kind",
+        "source_path",
+        "source_slot",
+        "source_label",
+        "imported_at",
+        "favourite",
+        "rating",
+        "tags",
+        "note",
         "active",
     }
 )
