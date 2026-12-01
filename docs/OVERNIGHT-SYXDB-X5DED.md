@@ -774,7 +774,7 @@ step.
 | 2.5 | 2026-12-01 | store call sites | opencode/iceman-free | — (no change needed) | 88 CLI tests; lint/type/vulture green | — | done; all non-browser calls already use the public API |
 | 3.1 | 2026-12-01 | CLI policy | opencode/iceman-free | x5ded db3cb3d | 982p/18s | — | done; add_cli + apply_policy; warn-and-insert kept |
 | 3.2 | 2026-12-01 | CLI docs | opencode/iceman-free | x5ded 2cb4cd6 | 88 CLI tests; lint/type green | — | done; as-adopted note, no help changes |
-| 4.1 | | capture adapter | | | | — | |
+| 4.1 | 2026-12-01 | capture adapter | opencode/iceman-free | x5ded 9f3a2c1 | 995p/18s | — | done; venv refreshed to 6ab6569 |
 | 4.2 | | sender adapter | | | | — | |
 | 4.3 | | previewer adapter | | | | — | |
 | 4.4 | | screen construction | | | | — | |
@@ -799,6 +799,13 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 4.1: the capture adapter is synchronous (the shared screen has no
+  worker); the A+C sweep keeps the exchange as the one-session lock and
+  names a failed bank with slot 0 as the bank-level locator. The x5ded
+  venv was still pinned to the step-0.3 library commit and lacked the
+  step-1.3 `CaptureItem.source_label` seam; it was reinstalled from the
+  adoption branch (now pinning `6ab6569`). Every library commit from here
+  on is followed by a venv refresh before the next consumer step.
 - 3.1: the nine `db-*` parsers now take `--db`, the policy trio, the
   selection flags and `--dry-run` from `add_cli` with the documented knobs
   per command; the project keeps every extra spelling (`--bank-index/--bank`,
