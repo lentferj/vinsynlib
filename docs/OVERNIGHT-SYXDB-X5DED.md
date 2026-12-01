@@ -771,7 +771,7 @@ step.
 | 2.2 | 2026-12-01 | masks + golden digests | opencode/beam-free | x5ded 34251ac | 971p/18s | — | done; goldens read from the pre-cutover fixture DB |
 | 2.3 | 2026-12-01 | tier parity | opencode/iceman-free (c deprecated) | x5ded 29b4782 | 982p/18s | — | done; full + fx-only pairs pinned |
 | 2.4 | 2026-12-01 | thin store | opencode/iceman-free | x5ded f9b41f8 | 982p/18s | — | done; wrapper keeps `get()->None` and `with_tiers()` |
-| 2.5 | | store call sites | | | | — | |
+| 2.5 | 2026-12-01 | store call sites | opencode/iceman-free | — (no change needed) | 88 CLI tests; lint/type/vulture green | — | done; all non-browser calls already use the public API |
 | 3.1 | | CLI policy | | | | — | |
 | 3.2 | | CLI docs | | | | — | |
 | 4.1 | | capture adapter | | | | — | |
@@ -799,6 +799,14 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 2.5: no change was needed. The only non-browser caller is
+  `x5ded/cli.py`, and every store interaction there already uses the public
+  surface (`insert_record`, `find_matches`, `list_records`, `get`,
+  `count`, `duplicate_groups`, `display_names`, the annotation setters,
+  `discard(merge_into=...)`); no private attributes, no rewrite-avoidance
+  adapters. The duplicate-policy helpers (`_DUPE_TEXT`, `_db_skip`,
+  `_db_warning`) are step 3.1's to replace. `x5ded/library.py` stays the
+  browser shim until Phase 4, as allowed.
 - 2.4: the thin module keeps the project's spellings as a wrapper, not a
   subclass: the shared `get()` is used internally by `discard(merge_into=)`
   and must keep raising `KeyError`, while x5ded's callers and tests spell a
