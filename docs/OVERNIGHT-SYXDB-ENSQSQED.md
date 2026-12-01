@@ -642,7 +642,7 @@ step.
 | 7 | 2026-12-01 | final gates | orchestrator | — | ensqsqed 1112p/12s; vinsynlib 889p; lint/type/mypy/vulture/secrets green | — | done |
 | 8.2 | 2026-12-01 | hardware pass 2 | orchestrator | — | 80 captured, permanent send ok, preview verified/played, restore byte-identical | unit ESI M4U eX 72:1/72:0, ch 11 | done |
 | 9.1 | 2026-12-01 | review | orchestrator + 3 reviewers | — | read both diffs in full | — | done; 11 findings triaged |
-| 9.2+ | 2026-12-01 | review fixes | orchestrator (opencode-go/deepseek-v4.1-flash) | vinsynlib 60e1b7b 8a0b266 5df5336 9e8832d 5a5177a; ensqsqed 033ad18 55eebf2 0708793 13bec8c 6c31041 dc7cffe 793c910 | ensqsqed 1112p/12s; vinsynlib 889p; both audit chains green | read-only `status` responded (unit present, nothing written) | done |
+| 9.2+ | 2026-12-01 | review fixes | orchestrator (opencode-go/deepseek-v4.1-flash) | vinsynlib 60e1b7b 8a0b266 5df5336 9e8832d 5a5177a; ensqsqed 033ad18 55eebf2 0708793 13bec8c 6c31041 dc7cffe 793c910 b58a48b | ensqsqed 1114p/12s; vinsynlib 889p; both audit chains green | read-only `status` responded (unit present, nothing written) | done |
 | 9.last | 2026-12-01 | report | orchestrator | vinsynlib run-log commit | both full suites green | read-only check ok | done |
 
 ### Notes / deviations / fed-back library fixes
@@ -786,6 +786,15 @@ was fixed, none declined. Library fixes follow ground rule 8 and are on
   it checks the app's write gate before the mode question and refuses a
   locked gate, while the receiving screens still re-check. `ensqsqed
   dc7cffe`.
+
+Post-review follow-up (second review pass): the categories migration's
+top-level region was cut at the first line starting with `[`, so a
+multi-line value whose continuation line opens a nested array hid a
+top-level `categories` assignment after it and the migration silently
+did nothing. The region now ends at a *real* table header, found by a
+string/comment/array-aware scan (`_first_table_header`); tests cover
+the nested-array value, and a genuine section still shadowing a nested
+`categories`. `ensqsqed b58a48b`.
 
 Post-fix verification: vinsynlib `889 passed` (ruff, format, mypy,
 vulture clean); ensqsqed `1112 passed / 12 skipped` (lint, typecheck,
