@@ -775,7 +775,7 @@ step.
 | 3.1 | 2026-12-01 | CLI policy | opencode/iceman-free | x5ded db3cb3d | 982p/18s | — | done; add_cli + apply_policy; warn-and-insert kept |
 | 3.2 | 2026-12-01 | CLI docs | opencode/iceman-free | x5ded 2cb4cd6 | 88 CLI tests; lint/type green | — | done; as-adopted note, no help changes |
 | 4.1 | 2026-12-01 | capture adapter | opencode/iceman-free | x5ded abf8c29 | 995p/18s | — | done; venv refreshed to 6ab6569 |
-| 4.2 | | sender adapter | | | | — | |
+| 4.2 | 2026-12-01 | sender adapter | opencode/iceman-free | x5ded c013f6c | 1005p/18s | — | done; hand-off only, no second writer |
 | 4.3 | | previewer adapter | | | | — | |
 | 4.4 | | screen construction | | | | — | |
 | 4.5a | | base/preview TUI tests | | | | — | |
