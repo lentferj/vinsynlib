@@ -772,7 +772,7 @@ step.
 | 2.3 | 2026-12-01 | tier parity | opencode/iceman-free (c deprecated) | x5ded 29b4782 | 982p/18s | — | done; full + fx-only pairs pinned |
 | 2.4 | 2026-12-01 | thin store | opencode/iceman-free | x5ded f9b41f8 | 982p/18s | — | done; wrapper keeps `get()->None` and `with_tiers()` |
 | 2.5 | 2026-12-01 | store call sites | opencode/iceman-free | — (no change needed) | 88 CLI tests; lint/type/vulture green | — | done; all non-browser calls already use the public API |
-| 3.1 | | CLI policy | | | | — | |
+| 3.1 | 2026-12-01 | CLI policy | opencode/iceman-free | x5ded db3cb3d | 982p/18s | — | done; add_cli + apply_policy; warn-and-insert kept |
 | 3.2 | | CLI docs | | | | — | |
 | 4.1 | | capture adapter | | | | — | |
 | 4.2 | | sender adapter | | | | — | |
@@ -799,6 +799,17 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 3.1: the nine `db-*` parsers now take `--db`, the policy trio, the
+  selection flags and `--dry-run` from `add_cli` with the documented knobs
+  per command; the project keeps every extra spelling (`--bank-index/--bank`,
+  `--kind`, `--order`, `--inactive`, `--program/--combination/--append/--cut`,
+  `--favorites`, `--allow-write/--yes`, and dedupe's boolean trio).
+  `_DUPE_TEXT`/`_db_skip` are gone; `apply_policy`/`policy_of` decide, and
+  the `Ask` path is the existing loud stderr warning then insert (no
+  interactive prompt). `selection_of` validates the list/send filters.
+  `ImportRun` was not added: no CLI command has a keep-or-revert run.
+  One test re-spelling: the `--favs --non-favs` refusal is now argparse's
+  "not allowed with" (same refusal, shared mechanism).
 - 2.5: no change was needed. The only non-browser caller is
   `x5ded/cli.py`, and every store interaction there already uses the public
   surface (`insert_record`, `find_matches`, `list_records`, `get`,
