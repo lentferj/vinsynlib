@@ -777,7 +777,7 @@ step.
 | 4.1 | 2026-12-01 | capture adapter | opencode/iceman-free | x5ded abf8c29 | 995p/18s | — | done; venv refreshed to 6ab6569 |
 | 4.2 | 2026-12-01 | sender adapter | opencode/iceman-free | x5ded c013f6c | 1005p/18s | — | done; hand-off only, no second writer |
 | 4.3 | 2026-12-01 | previewer adapter | opencode/iceman-free | x5ded 06d242c | 1030p/18s | — | done; four outcomes (no remap tier) |
-| 4.4 | | screen construction | | | | — | |
+| 4.4 | 2026-12-01 | screen construction | opencode/iceman-free | x5ded a4c8272 | 1044p/18s | — | done; `build_library_screen`, no app switch yet |
 | 4.5a | | base/preview TUI tests | | | | — | |
 | 4.5b | | capture/import TUI tests | | | | — | |
 | 4.5c | | dedupe/send TUI tests | | | | — | |
