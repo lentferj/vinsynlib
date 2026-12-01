@@ -778,7 +778,7 @@ step.
 | 4.2 | 2026-12-01 | sender adapter | opencode/iceman-free | x5ded c013f6c | 1005p/18s | — | done; hand-off only, no second writer |
 | 4.3 | 2026-12-01 | previewer adapter | opencode/iceman-free | x5ded 06d242c | 1030p/18s | — | done; four outcomes (no remap tier) |
 | 4.4 | 2026-12-01 | screen construction | opencode/iceman-free | x5ded a4c8272 | 1044p/18s | — | done; `build_library_screen`, no app switch yet |
-| 4.5a | | base/preview TUI tests | | | | — | |
+| 4.5a | 2026-12-02 | base/preview TUI tests | opencode/iceman-free | x5ded 2dd6fa3 (fix 91e83cf) | 1046p/18s | — | done; audition-on-mismatch restored; toggle delta accepted |
 | 4.5b | | capture/import TUI tests | | | | — | |
 | 4.5c | | dedupe/send TUI tests | | | | — | |
 | 4.5d | | app screen swap | | | | — | |
@@ -799,6 +799,17 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 4.5a: two findings. (1) `X5Previewer` only auditioned on a verified
+  read-back, losing the local behaviour: the notes play the *loaded*
+  edit buffer, and the read-back verdict is a separate report. Fixed in
+  the adapter (`x5ded 91e83cf`): audition after any successful load
+  (verified or mismatch), never after a failed/refused one; `played` is
+  honest and a failed audition rides `detail`. (2) The shared screen's
+  `a` toggle does not name a locked/missing gate at toggle time;
+  nanosyned and ensqsqed accepted that delta and step 1.3 recorded it,
+  so the two x5ded tests were re-spelled to assert the toggle wording
+  plus the safety invariant (a locked gate previews nothing on a cursor
+  move) rather than re-fitting the library.
 - 4.1: the capture adapter is synchronous (the shared screen has no
   worker); the A+C sweep keeps the exchange as the one-session lock and
   names a failed bank with slot 0 as the bank-level locator. The x5ded
