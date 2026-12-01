@@ -79,6 +79,15 @@ device flows stay project-side, where the manufacturer put them.
   computed before routing left the sound mask, and only the instrument
   codec can recompute them. (From the nanosyned adoption.)
 
+- **The adopters' v1 store migrates (`syxdb.py`).** ensqsqed's (and
+  later x5ded's) local store numbered itself 1 with the shared record
+  columns but no `extra_digest`; `SyxLibrary._migrate` now recognises
+  that shape by its columns, adds the empty `extra_digest` and its index
+  in one transaction, keeps every other column (including ensqsqed's
+  reserved `tier`) and never recomputes a digest. A v1 file of an
+  unrecognised shape is still refused. Proven against a real legacy
+  fixture. (From the ensqsqed adoption.)
+
 - **A row's bytes can be rewritten in place (`syxdb.py`).**
   `SyxLibrary.set_record` replaces a row's record and recomputes the name,
   `name_key` and all three digests exactly as `insert_record` would have
@@ -140,8 +149,13 @@ device flows stay project-side, where the manufacturer put them.
   listed dialect's abandoned headers, `is_sqs` is the cheap four-byte sniff
   (true even for native-body files), and a container with no frames reads
   as empty in both dialects -- `SqsUnsupported` stays only the
-  MidiQuest-native refusal. No manufacturer knowledge came with any of it:
-  the frames still go back to the caller. (From the nanosyned adoption.)
+  MidiQuest-native refusal. The banked dialect now also exposes its raw
+  bodies: `SqsFile.bodies` gives one raw `BODY` per chunk (in addition
+  to the per-FORM `banks`), so a consumer whose message layout is a
+  fixed-slot array can decode by the body's own rules; the listed
+  dialect reports none. No manufacturer knowledge came with any of it:
+  the frames still go back to the caller. (From the nanosyned and
+  ensqsqed adoptions.)
 
 - **The capture seam carries annotations, failures and refusals
   (`ui/library.py`).** `CaptureSource.items()` now returns frozen
@@ -156,6 +170,12 @@ device flows stay project-side, where the manufacturer put them.
   the new protocol — attribute access on a tuple raises
   `AttributeError` — so a tuple-based `CaptureSource` must convert to
   `CaptureItem` at adoption time. (From the nanosyned adoption.)
+
+- **The library screen's source row carries the import path
+  (`ui/library.py`).** `SourceRow.source_path` rides the file/container
+  import into `insert_record`, so a consumer's stored provenance is
+  complete; the screenshot/table seams are unchanged. (From the ensqsqed
+  adoption.)
 
 - **The browser refuses a search that does not compile (`ui/library.py`).**
   `action_search` compiles the needle with the store's exact spelling
