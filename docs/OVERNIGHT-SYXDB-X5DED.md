@@ -779,7 +779,7 @@ step.
 | 4.3 | 2026-12-01 | previewer adapter | opencode/iceman-free | x5ded 06d242c | 1030p/18s | — | done; four outcomes (no remap tier) |
 | 4.4 | 2026-12-01 | screen construction | opencode/iceman-free | x5ded a4c8272 | 1044p/18s | — | done; `build_library_screen`, no app switch yet |
 | 4.5a | 2026-12-02 | base/preview TUI tests | opencode/iceman-free | x5ded 2dd6fa3 (fix 91e83cf) | 1046p/18s | — | done; audition-on-mismatch restored; toggle delta accepted |
-| 4.5b | | capture/import TUI tests | | | | — | |
+| 4.5b | 2026-12-02 | capture/import TUI tests | opencode/iceman-free | x5ded 71c3d9e; vinsynlib 60463bd | 1050p/18s; 897p | — | done; two gaps fed back |
 | 4.5c | | dedupe/send TUI tests | | | | — | |
 | 4.5d | | app screen swap | | | | — | |
 | 4.6 | | conformance | | | | — | |
@@ -799,6 +799,16 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 4.5b: two gaps fed back. (1) The shared `action_capture` said only
+  "nothing to capture" when a sweep returned no rows, dropping the
+  adapter's `failures` (a whole-bank refusal has no per-slot rows) —
+  fixed in the library to name the failures in the refusal, with tests
+  (`vinsynlib 60463bd`). (2) `build_library_screen` passed a path string
+  to the shared screen, whose coercion opens a codec-less store, so
+  inserts failed; the factory now opens a path through the bound
+  `x5.syxdb.SyxLibrary` (fix follows). The TUI tests otherwise drive the
+  shared screen, including the eager capture read on `c` and the shared
+  policy order (per-hit first).
 - 4.5a: two findings. (1) `X5Previewer` only auditioned on a verified
   read-back, losing the local behaviour: the notes play the *loaded*
   edit buffer, and the read-back verdict is a separate report. Fixed in
