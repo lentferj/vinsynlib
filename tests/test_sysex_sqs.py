@@ -241,6 +241,19 @@ def test_banked_forms_give_one_bank_each_with_stream_the_join() -> None:
     assert sqs.stream == first + second + third
 
 
+def test_banked_bodies_expose_raw_body_bytes_per_body() -> None:
+    # The raw BODY contents are exposed alongside the extracted banks, one
+    # entry per BODY chunk, so a consumer with a fixed-slot layout can
+    # decode by its own rules instead of the stream extraction.
+    first, second = _program(0), _program(1)
+    native = b"MQNT\x00\x01\x02\x03"
+    sqs = sysex.read_sqs_bytes(_banked_forms((first, native), (second,)))
+    assert sqs.bodies == [first, native, second]
+    # Listed dialect reports no bodies.
+    listed = sysex.read_sqs_bytes(_container(first, second))
+    assert listed.bodies == []
+
+
 def test_a_banked_form_is_a_bank_even_beside_a_native_body() -> None:
     native = b"MQNT\x00\x01\x02\x03"
     stream = _program(0)

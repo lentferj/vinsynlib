@@ -204,6 +204,15 @@ class SqsFile:
     native_bodies: int = 0
     mixed_bodies: int = 0
     banks: list[bytes] = field(default_factory=list)
+    #: The raw ``BODY`` contents of a banked container, in file order, one
+    #: entry per ``BODY`` chunk (so a ``FORM`` carrying several bodies yields
+    #: several entries, where :attr:`banks` would concatenate them).  Exposed
+    #: so a consumer whose message layout is a fixed-slot array rather than a
+    #: concatenated SysEx stream -- ENSONIQ's 80-slot single-sound dump, for
+    #: example -- can decode by the body's own rules instead of the stream
+    #: extraction above.  The listed dialect has no body concept and reports
+    #: an empty list.
+    bodies: list[bytes] = field(default_factory=list)
     dialect: str = DIALECT_BANKED
     dropped: int = 0
 
@@ -390,10 +399,12 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
     mixed = 0
     empty = 0
     banks: list[bytes] = []
+    bodies: list[bytes] = []
     for index, form_offset in enumerate(forms):
         bound = forms[index + 1] if index + 1 < len(forms) else len(data)
         carried: list[bytes] = []
         for body in _body_chunks(data, form_offset, bound):
+            bodies.append(body)
             payload = _extract_stream(body)
             # An empty BODY is an empty bank, not a native body: a bank
             # that carries nothing still happened, and a container of
@@ -434,7 +445,9 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
             "no extractable SysEx in .sqs file: it holds MidiQuest-native "
             "data, which this family cannot decode" + skipped
         )
-    return SqsFile(b"".join(pieces), native, mixed, banks, DIALECT_BANKED)
+    return SqsFile(
+        b"".join(pieces), native, mixed, banks, bodies, DIALECT_BANKED
+    )
 
 
 def _read_listed(data: bytes, signatures: list[int]) -> SqsFile:
@@ -468,7 +481,7 @@ def _read_listed(data: bytes, signatures: list[int]) -> SqsFile:
             banks[index].extend(data[start:end])
     listed_banks = [bytes(bank) for bank in banks]
     return SqsFile(
-        b"".join(pieces), 0, 0, listed_banks, DIALECT_LISTED, dropped
+        b"".join(pieces), 0, 0, listed_banks, [], DIALECT_LISTED, dropped
     )
 
 
