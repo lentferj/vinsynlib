@@ -371,6 +371,56 @@ def test_policy_of_without_the_flags_at_all() -> None:
     assert policy_of(argparse.Namespace()) is DuplicatePolicy.PER_HIT
 
 
+def _alias_parser() -> argparse.ArgumentParser:
+    """A parser carrying an adopter's ``--discard`` alias of the full tier."""
+    parser = argparse.ArgumentParser(prog="tool")
+    add_cli(
+        parser,
+        selection=False,
+        policy_aliases=[(("--discard",), DuplicatePolicy.DISCARD_FULL)],
+    )
+    return parser
+
+
+def test_policy_alias_selects_its_target_policy() -> None:
+    """A script's old spelling still means the tier it named."""
+    args = _alias_parser().parse_args(["--discard"])
+    assert policy_of(args) is DuplicatePolicy.DISCARD_FULL
+
+
+def test_policy_alias_help_names_the_canonical_flag() -> None:
+    action = _action(_alias_parser(), "--discard")
+    assert _help(action).startswith("alias of --discard-full:")
+    assert "100% duplicates" in _help(action)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--discard", "--no-dupe-check"],
+        ["--discard", "--discard-sound"],
+        ["--discard", "--discard-full"],
+        ["--discard-full", "--discard"],
+    ],
+)
+def test_policy_alias_joins_the_one_mutex_group(argv: list[str]) -> None:
+    """Two policies are an argparse error, never last-flag-wins."""
+    with pytest.raises(SystemExit) as exc:
+        _alias_parser().parse_args(argv)
+    assert exc.value.code == 2
+
+
+def test_policy_aliases_without_a_policy_block_are_refused() -> None:
+    """An accepted-and-ignored alias is the trap the parameter closes."""
+    parser = argparse.ArgumentParser(prog="tool")
+    with pytest.raises(ValueError, match="need a policy block"):
+        add_cli(
+            parser,
+            policy=False,
+            policy_aliases=[(("--discard",), DuplicatePolicy.DISCARD_FULL)],
+        )
+
+
 @pytest.mark.parametrize(
     "argv",
     [

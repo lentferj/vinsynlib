@@ -744,12 +744,35 @@ class ImportRun:
 # --- command line ------------------------------------------------------------
 
 
+#: The family's wording for each policy flag, kept once so a canonical flag
+#: and an adopter's alias cannot drift apart. argparse interpolates help
+#: strings, so the literal percent is doubled here and prints once.
+_POLICY_FLAG_NAMES: dict[DuplicatePolicy, str] = {
+    DuplicatePolicy.BYPASS: "no-dupe-check",
+    DuplicatePolicy.DISCARD_FULL: "discard-full",
+    DuplicatePolicy.DISCARD_SOUND: "discard-sound",
+}
+
+_POLICY_HELP: dict[DuplicatePolicy, str] = {
+    DuplicatePolicy.BYPASS: (
+        "insert every source record, never checking for duplicates"
+    ),
+    DuplicatePolicy.DISCARD_FULL: (
+        "silently skip records that are 100%% duplicates"
+    ),
+    DuplicatePolicy.DISCARD_SOUND: (
+        "silently skip records that duplicate the sound, FX included or not"
+    ),
+}
+
+
 def add_cli(
     parser: argparse.ArgumentParser,
     *,
     selection: bool = True,
     dry_run: bool = True,
     policy: bool = True,
+    policy_aliases: Sequence[tuple[Sequence[str], DuplicatePolicy]] = (),
 ) -> None:
     """Put the family's ``db-*`` options on ``parser``, in family order.
 
@@ -777,6 +800,16 @@ def add_cli(
 
     ``selection=False`` is for commands that only change rows by id: they
     get no filters that would have nothing to filter.
+
+    ``policy_aliases`` lets an adopter keep a flag its own scripts already
+    name while the library owns the policy. Each entry is ``(flags, target)``
+    -- one or more option strings and the policy they select -- and every
+    alias joins the *same* mutually exclusive group as the canonical trio,
+    so ``--discard --no-dupe-check`` is refused by argparse instead of
+    letting whichever flag parsed last silently win. The alias's help names
+    the canonical flag it mirrors. An alias with no policy block to join is
+    refused at parser build: an accepted-and-ignored spelling is exactly
+    the trap this parameter exists to close.
     """
     parser.add_argument(
         "--db",
@@ -793,14 +826,20 @@ def add_cli(
             help="list what would be inserted, and insert nothing; creates no "
             "library file",
         )
-    if policy:
+    if not policy:
+        if policy_aliases:
+            raise ValueError(
+                "policy_aliases need a policy block; pass policy=True "
+                "or drop the aliases"
+            )
+    else:
         policy_group = parser.add_mutually_exclusive_group()
         policy_group.add_argument(
             "--no-dupe-check",
             dest="dupe_policy",
             action="store_const",
             const=DuplicatePolicy.BYPASS.value,
-            help="insert every source record, never checking for duplicates",
+            help=_POLICY_HELP[DuplicatePolicy.BYPASS],
         )
         policy_group.add_argument(
             "--discard-full",
@@ -808,17 +847,25 @@ def add_cli(
             action="store_const",
             const=DuplicatePolicy.DISCARD_FULL.value,
             # argparse interpolates help strings, so the percent is doubled
-            # here and prints once.
-            help="silently skip records that are 100%% duplicates",
+            # here (in _POLICY_HELP) and prints once.
+            help=_POLICY_HELP[DuplicatePolicy.DISCARD_FULL],
         )
         policy_group.add_argument(
             "--discard-sound",
             dest="dupe_policy",
             action="store_const",
             const=DuplicatePolicy.DISCARD_SOUND.value,
-            help="silently skip records that duplicate the sound, FX included "
-            "or not",
+            help=_POLICY_HELP[DuplicatePolicy.DISCARD_SOUND],
         )
+        for alias_flags, target in policy_aliases:
+            policy_group.add_argument(
+                *alias_flags,
+                dest="dupe_policy",
+                action="store_const",
+                const=target.value,
+                help=f"alias of --{_POLICY_FLAG_NAMES[target]}: "
+                f"{_POLICY_HELP[target]}",
+            )
     if not selection:
         return
     parser.add_argument(
