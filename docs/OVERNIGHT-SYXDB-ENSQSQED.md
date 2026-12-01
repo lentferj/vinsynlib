@@ -635,8 +635,8 @@ step.
 | 4.3c | 2026-12-01 | dedupe/send TUI tests | opencode-go/beam-free | ensqsqed 3fce926 | 1104p/12s | — | done |
 | 4.3d | 2026-12-01 | app screen swap | opencode-go/beam-free | ensqsqed 68145b7 | 1105p/12s | — | done |
 | 4.4 | 2026-12-01 | conformance | opencode-go/beam-free | ensqsqed 0de20db | 1106p/12s | — | done |
-| 8.1 | | hardware pass 1 | orchestrator | — | | | |
-| 5.1 | | sqs delegation | | | | — | |
+| 8.1 | 2026-12-01 | hardware pass 1 | orchestrator | — | 80 captured, 1 stored send verified, preview verified/played, restore verified | unit ESI M4U eX 72:1/72:0, ch 11 | done |
+| 5.1 | 2026-12-01 | sqs delegation | opencode-go/beam-free | ensqsqed af39672; vinsynlib bd5d3d6 | 1106p/12s; 879p | — | done |
 | 6.1 | | ensqsqed docs | | | | — | |
 | 6.2 | | vinsynlib docs | | | | — | |
 | 7 | | final gates | orchestrator | — | | | |
@@ -695,3 +695,33 @@ step.
   is a re-export of `ensqsqed/syxdbui.py`, and the AST invariant now
   asserts the shared path has NO workers (the screen reads on the main
   thread and adapters do device I/O synchronously).
+- 8.1 hardware pass (unit ESI M4U eX, send 72:1 / receive 72:0, base
+  channel 11): full backup
+  `/home/lentferj/temp/sqr_backup/everything_20261201-140247.syx`
+  (68,627 bytes) plus CARDA/CARDB sound dumps and preset labels; focused
+  INT backup `~/temp/ensq-syxdb-adopt-20261201/int_pre_test.syx`
+  (16,320 bytes). Reads: `db-capture` inserted 80 sounds with 3
+  duplicate warnings; `db-list` showed 80 rows with centred names.
+  A non-permanent `db-send --sound 80=0` was NAKed by the unit (the
+  prior run measured the same path as a read-back failure, not a store);
+  the permanent `db-send --sound 80=0 --store-permanently` verified
+  `INT slot 00: ok`, and a read-back capture showed "Movie Score" in
+  slot 0. `EnsPreviewer` on hardware returned `verified`, `played=True`
+  (audition fired), byte-exact 204/204 — the unit rewrites nothing on
+  edit-buffer load. Restore: `sqcli restore` into RAM, then
+  `store_sound_slots` for all 80 INT slots; `verified=True`, empty diff,
+  and a fresh `read_internal_bank` compared byte-identical to the
+  pre-test backup. Definition-of-done hardware gate: passed.
+- 5.1: the `.sqs` delegation found a real gap: the library's `SqsFile.banks`
+  concatenates a FORM's BODY chunks, but ensqsqed's single-sound banks are
+  fixed-slot arrays that may start with an empty slot, so stream
+  extraction shifts slots. Fed back as a new `SqsFile.bodies` field (raw
+  BODY contents, one per chunk) with a library test
+  (`bd5d3d6`). The ensqsqed adapter prefers `bodies` and keeps its own
+  slot decoding. The previous agent had temporarily switched the venv to
+  an editable vinsynlib checkout to stay green; the orchestrator
+  reinstalled the git-branch dependency and verified `direct_url.json`
+  pins `bd5d3d6`.
+- 5.1: `test_malformed_no_form` now reads a FORM-less LIST as the
+  library's valid empty listed container (`read_sqs == []`) instead of
+  raising; the library's documented listed-dialect rule is the truth.
