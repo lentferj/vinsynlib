@@ -1699,6 +1699,39 @@ async def test_capture_cancel_names_the_capture() -> None:
         assert pilot.app.last_status == "capture cancelled"
 
 
+async def test_a_captured_item_may_name_the_bank_it_came_from() -> None:
+    # One ``c`` press can read two banks, and the bank each row came from
+    # is not the sweep's label: the item's own label wins, and an item
+    # that names none keeps the sweep's -- what ``label()`` answered.
+    store = _import_store()
+    first = CaptureItem(
+        1, "FromA", FRESH.record, "patch", source_label="device A"
+    )
+    second = CaptureItem(
+        2,
+        "FromC",
+        b"GH\x07\x02\x03\x01",
+        "patch",
+        source_label="device C",
+    )
+    third = CaptureItem(3, "Plain", b"IJ\x07\x02\x03\x01", "patch")
+    source = FakeCaptureSource("device", [first, second, third])
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)  # bypass: insert every item
+        assert pilot.app.screen is screen
+        captured = {
+            row.source_slot: row.source_label
+            for row in store.list_records()
+            if row.source_kind == "device"
+        }
+    assert captured == {1: "device A", 2: "device C", 3: "device"}
+
+
 async def test_a_captured_slot_carries_its_annotations_into_the_row() -> None:
     # The favourite, rating, tags and note a capture source pins on an
     # item are copied verbatim onto the stored row -- the same behavior

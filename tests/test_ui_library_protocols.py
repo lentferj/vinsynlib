@@ -135,6 +135,18 @@ def test_capture_item_carries_the_slot_annotations() -> None:
     assert item.note == "held"
 
 
+def test_capture_item_may_name_the_bank_it_came_from() -> None:
+    # A two-bank sweep is one ``c`` press but not one label: an item that
+    # names its own keeps it, and an item that names none keeps the
+    # sweep's. Both spellings are the same row otherwise.
+    unnamed = CaptureItem(1, "Patch", b"\xf0\x01\xf7", "program")
+    assert unnamed.source_label == ""
+    named = CaptureItem(
+        2, "Patch", b"\xf0\x01\xf7", "program", source_label="device A"
+    )
+    assert named.source_label == "device A"
+
+
 @pytest.mark.parametrize(
     ("instance", "field"),
     [(CaptureItem(1, "P", b"\xf0\xf7", "patch"), "name")],

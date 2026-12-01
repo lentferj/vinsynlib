@@ -184,6 +184,14 @@ class CaptureItem:
     other. The screen copies the annotation fields verbatim into the
     inserted row's ``insert_record`` call; it reads nothing back, fills
     in nothing, and decides nothing about them.
+
+    ``source_label`` is the one provenance fact an item may name for
+    itself. A sweep can read more than one bank in a single press, and
+    "which bank this row came from" is not the sweep's label: the item's
+    own label wins, and an item that names none keeps the sweep's --
+    :meth:`CaptureSource.label` -- so a one-region source still says only
+    that. The path stays the screen's to leave empty: a capture has no
+    file behind it.
     """
 
     slot: int
@@ -194,6 +202,7 @@ class CaptureItem:
     rating: int = 0
     tags: str = ""
     note: str = ""
+    source_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -233,7 +242,10 @@ class CaptureSource(Protocol):
     drive the exchange. ``items`` is a list of :class:`CaptureItem` in
     device order, each carrying its slot's annotations, so the screen can
     store a captured row exactly as the project's own favourites describe
-    it. A read-mostly adapter may implement only this protocol.
+    it. An item may also name the bank or region it came from, and its
+    row keeps that name as the label; one that names none keeps
+    :meth:`label`'s. A read-mostly adapter may implement only this
+    protocol.
 
     A source may also name why slots are missing through an optional
     ``failures`` channel returning ``(slot, sentence)`` pairs for the most
@@ -1683,7 +1695,7 @@ class LibraryScreen(ModalScreen[None]):
                 tags=item.tags,
                 note=item.note,
                 source_kind="device",
-                source_label=label,
+                source_label=item.source_label or label,
             )
             for item in raw
         ]
