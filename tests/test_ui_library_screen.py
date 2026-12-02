@@ -1682,6 +1682,53 @@ async def test_capture_q_stop_reverts_only_its_own_rows() -> None:
         assert "reverted 1 row(s)" in pilot.app.last_status
 
 
+async def test_a_capture_refusal_names_the_capture_not_an_import() -> None:
+    # One walk serves imports and captures, so the error-stop sentence
+    # must take its noun from the run itself: a store that refuses a
+    # captured slot is a capture that stopped, never an import.
+    store = SyxLibrary(":memory:", codec=FailingCodec())
+    source = FakeCaptureSource(
+        "USER",
+        [
+            CaptureItem(1, "Good", GOOD.record, "patch"),
+            CaptureItem(2, "Marker", MARKER.record, "patch"),
+        ],
+    )
+    screen = LibraryScreen(store, capture_source=source)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("c")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)  # bypass: no lookup, insert straight away
+        assert pilot.app.screen is screen
+        assert store.count() == 1  # the row before the bad one stayed
+        assert screen.chain_live is False
+        assert (
+            "capture stopped at row 2 'Marker': bad marker record"
+            in app.last_status
+        )
+        assert "import stopped" not in app.last_status
+        assert app.last_status_refused is True
+    store.close()
+
+    # The import path keeps the noun it was started with.
+    imported = SyxLibrary(":memory:", codec=FailingCodec())
+    import_screen = LibraryScreen(
+        imported, import_source=lambda: [GOOD, MARKER, LATER]
+    )
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(import_screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 1)  # bypass: insert straight away
+        assert "import stopped at row 2 'Marker'" in app.last_status
+    imported.close()
+
+
 async def test_capture_cancel_names_the_capture() -> None:
     screen = LibraryScreen(
         _import_store(),

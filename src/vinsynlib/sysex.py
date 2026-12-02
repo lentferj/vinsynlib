@@ -79,7 +79,7 @@ SysEx body is merely skipped and counted. The listed dialect has no
 native-body concept to refuse: its scan knows frames and junk, not body
 layouts, so a container holding nothing frame-shaped simply reads as empty.
 
-**A mixed body is neither a stream nor native data.** The qesence-era
+**A mixed body is neither a stream nor native data.** The SoundQuest-era
 banked writer has been seen embedding complete ``F0``…``F7`` frames inside
 a BODY that is otherwise MidiQuest-native -- native bytes first, the
 messages some distance in, native bytes again after. Refusing such a body
@@ -188,7 +188,7 @@ class SqsFile:
     rather than silently discarded, the same way emorphed counts foreign
     messages: a caller reporting what a file held should be able to say that
     something was left on the table. ``mixed_bodies`` counts the third kind
-    the qesence-era files exposed: a banked body holding MidiQuest-native
+    the SoundQuest-era files exposed: a banked body holding MidiQuest-native
     bytes *around* complete ``F0``…``F7`` frames (empty frames included,
     as the pure-stream and listed paths keep them). Its frames are the
     bank's payload; the non-frame bytes are not payload and are not kept --
@@ -415,7 +415,7 @@ def _read_banked(data: bytes, signatures: list[int]) -> SqsFile:
             empty += not body
             if not payload and body:
                 # Neither a pure stream nor frame-free native data: the
-                # qesence-era writer embeds complete frames inside native
+                # SoundQuest-era writer embeds complete frames inside native
                 # bytes. Scan with the banked discipline's own verdict
                 # rules and take the frames the writer finished -- an
                 # incomplete remainder stays with the non-frame bytes,

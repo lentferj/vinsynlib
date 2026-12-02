@@ -283,7 +283,7 @@ def test_a_banked_chunk_that_overruns_its_bound_is_refused() -> None:
 
 # -- the banked dialect: mixed bodies ----------------------------------------
 #
-# The qesence-era writer embeds complete F0...F7 frames inside a BODY that
+# The SoundQuest-era writer embeds complete F0...F7 frames inside a BODY that
 # is otherwise MidiQuest-native: native bytes first, the messages some
 # distance in, native bytes again after. The fixture below synthesizes that
 # shape (never the real file's contents): a banked LIST whose middle FORM's

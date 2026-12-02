@@ -1414,6 +1414,7 @@ class LibraryScreen(ModalScreen[None]):
         *,
         apply: bool = True,
         verb: str = "imported",
+        noun: str = "import",
         tail: str = "",
         include_asked: bool = True,
     ) -> None:
@@ -1440,7 +1441,9 @@ class LibraryScreen(ModalScreen[None]):
 
         ``verb`` and ``tail`` let a device capture report "captured k,
         skipped m from <label>" without a second walk: the rows carry their
-        own provenance, only the closing sentence differs. ``include_asked``
+        own provenance, only the closing sentence differs. ``noun`` is the
+        run's name for itself, used by the error-stop sentence, so a capture
+        whose store refuses does not say "import stopped". ``include_asked``
         keeps the import ledger's third count and lets a capture omit it.
         """
         if not apply:
@@ -1500,7 +1503,7 @@ class LibraryScreen(ModalScreen[None]):
             count = len(run.inserted_ids)
             finish()
             self._say(
-                f"import stopped at row {index + 1} '{_literal(row.name)}': "
+                f"{noun} stopped at row {index + 1} '{_literal(row.name)}': "
                 f"{_literal(exc)} (kept {count} row(s))",
                 refused=True,
             )
@@ -1716,7 +1719,12 @@ class LibraryScreen(ModalScreen[None]):
             return
         self._choose_policy(
             lambda policy: self._run_import(
-                rows, policy, verb="captured", tail=tail, include_asked=False
+                rows,
+                policy,
+                verb="captured",
+                noun="capture",
+                tail=tail,
+                include_asked=False,
             ),
             cancelled="capture cancelled",
         )

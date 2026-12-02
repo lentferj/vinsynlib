@@ -250,7 +250,7 @@ device flows stay project-side, where the manufacturer put them.
   being guessed at. (From the nanosyned adoption.)
 
 - **Mixed banked bodies are scanned, not refused (`sysex.py`).** The
-  qesence-era writer embeds complete `F0`…`F7` frames inside a `BODY` that
+  SoundQuest-era writer embeds complete `F0`…`F7` frames inside a `BODY` that
   is otherwise MidiQuest-native, so the pure-stream/native split came back
   with a silently empty bank while legacy read the frames out of the same
   bytes. A banked body that is neither a pure stream nor frame-free native
