@@ -780,8 +780,8 @@ step.
 | 4.4 | 2026-12-01 | screen construction | opencode/iceman-free | x5ded a4c8272 | 1044p/18s | — | done; `build_library_screen`, no app switch yet |
 | 4.5a | 2026-12-02 | base/preview TUI tests | opencode/iceman-free | x5ded 2dd6fa3 (fix 91e83cf) | 1046p/18s | — | done; audition-on-mismatch restored; toggle delta accepted |
 | 4.5b | 2026-12-02 | capture/import TUI tests | opencode/iceman-free | x5ded 6b6ef0f; vinsynlib 60463bd | 1050p/18s; 897p | — | done; two gaps fed back |
-| 4.5c | | dedupe/send TUI tests | | | | — | |
-| 4.5d | | app screen swap | | | | — | |
+| 4.5c | 2026-12-02 | dedupe/send TUI tests | opencode/iceman-free | x5ded d7b63c4 | 1054p/18s | — | done; two-press dedupe, sender hand-off |
+| 4.5d | 2026-12-02 | app screen swap | opencode/iceman-free | x5ded 040775f | 1055p/18s | — | done; old 1,584-line screen deleted |
 | 4.6 | | conformance | | | | — | |
 | 4.H | | hardware pass 1 | orchestrator | — | | | |
 | 5.1 | | sqs delegation | | | | — | |
