@@ -808,3 +808,17 @@ subagents, because the resumed session's remaining budget was spent on
 the fixes; the model-per-step table records the model that actually
 served each commit.
 
+
+Post-run re-check against the current library branch (2026-12-02):
+ensqsqed's git pin was refreshed from `77dfa44` to the current
+`sysex-db-lib-adopt` tip `a223959`, which carries the x5ded adoption and
+its review fixes. Both suites were re-run against that tip: vinsynlib
+`903 passed` (ruff, format, mypy, vulture clean); ensqsqed `1114 passed /
+12 skipped` (lint, typecheck, vulture, secrets green). The new
+codec-bearing adopter-v1 recompute was exercised against both real
+legacy fixtures (`legacy_v1_library.db`, `legacy_v1_ensqsqed.db`): every
+stored digest is unchanged, the recompute reproduces it, `extra_digest`
+is empty, and the reserved `tier` column survives. The ESI M4U eX
+answered `sqcli status`, and one `EnsPreviewer` pass on the installed
+library returned `verified` / `played=True`; nothing was stored. The
+consumer branch remains unpushed.
