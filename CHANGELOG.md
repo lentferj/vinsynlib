@@ -85,8 +85,11 @@ device flows stay project-side, where the manufacturer put them.
   that shape by its columns, adds the empty `extra_digest` and its index
   in one transaction, keeps every other column (including ensqsqed's
   reserved `tier`) and never recomputes a digest. A v1 file of an
-  unrecognised shape is still refused. Proven against a real legacy
-  fixture. (From the ensqsqed adoption.)
+  unrecognised shape is still refused. Proven against real legacy
+  fixtures from ensqsqed and x5ded — the x5ded file a two-kind store
+  with annotations and FX-tier pairs, reopened through the shared codec
+  with its digests reproduced and no migration code changed. (From the
+  ensqsqed and x5ded adoptions.)
 
 - **A row's bytes can be rewritten in place (`syxdb.py`).**
   `SyxLibrary.set_record` replaces a row's record and recomputes the name,
@@ -170,6 +173,17 @@ device flows stay project-side, where the manufacturer put them.
   the new protocol — attribute access on a tuple raises
   `AttributeError` — so a tuple-based `CaptureSource` must convert to
   `CaptureItem` at adoption time. (From the nanosyned adoption.)
+
+- **A capture item may name its bank, and an empty refused sweep names
+  its failures (`ui/library.py`).** `CaptureItem.source_label` lets a
+  single sweep that spans more than one bank keep each row's provenance:
+  the screen stores the item's own label and falls back to
+  `CaptureSource.label()` only when the item names none, so a one-bank
+  source needs no per-item label. A sweep that returns no rows now
+  refuses with the adapter's `failures` named —
+  `nothing to capture; N failed slot(s): ...` — instead of hiding a
+  whole-bank failure behind a bare `nothing to capture`. (From the
+  x5ded adoption.)
 
 - **The library screen's source row carries the import path
   (`ui/library.py`).** `SourceRow.source_path` rides the file/container
