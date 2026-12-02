@@ -1172,18 +1172,26 @@ class SyxLibrary:
         are migrated too (:meth:`_migrate_adopter_v1`), and *they* are
         why the columns, not the number, are the reader: their v1 stamp
         is this build's own 1, and only the missing ``extra_digest``
-        column says the file predates the shared module. Their digests
-        are the ones their own codec computed and the shared module asks
-        that same codec for, so the migration only adds the column the
-        file never had -- it has no codec to recompute anything with,
-        and does not need one.
+        column says the file predates the shared module.
 
-        Everything else this build did not write is refused, including
-        nanosyned's intermediate numbering (1 and 2): those files' digest
-        columns were computed before routing left the sound mask, and
-        recomputing them needs the instrument's codec, which a migration
-        has none of. Renaming the shape would carry the old digests under
-        the new name, so the refusal stands.
+        nanosyned's own v1 wrote exactly that same shape, so the columns
+        cannot tell the two apart -- and its v1 digests were computed
+        before routing left the sound mask, which is why its v3 release
+        backfilled them. The migration therefore does not trust the
+        stored keys blindly: with a codec in hand it recomputes every
+        digest through it, inside the same transaction as the column
+        addition. That recompute is the identity for an adopter whose
+        codec already agrees with its file, and the repair for a stale
+        nanosyned file; the same call covers both because the file
+        cannot be asked which it is. Opened without a codec, the shape is
+        still adopted and the stored digests are trusted, because a
+        codec-less open can neither tell whose file it is nor recompute
+        anything -- opening it once with the codec is the repair.
+
+        Everything else this build did not write is refused. nanosyned's
+        v2 is the number-ahead case: 2 is past this build's 1, and its
+        ``remap_digest`` column would keep it out of the v1 branch even
+        if it were not, so the newer-file refusal stands.
 
         The version can also say nothing at all. A fresh file is empty,
         so a zero stamp over a ``records`` table is not a fresh file --
@@ -1313,39 +1321,74 @@ class SyxLibrary:
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _migrate_adopter_v1(self) -> None:
-        """Add the one shared column an adopter v1 store never wrote.
+        """Add the one shared column, and repair digests when a codec is here.
 
         The adopters -- ensqsqed today, x5ded later -- numbered their own
         store 1 and wrote the shared record columns under that stamp. The
         shared module then added a second, looser digest column,
         ``extra_digest``, for the bits a unit rewrites itself. Their v1
         files predate that column and have no remap tier at all, so the
-        migration is shape-only: add the column empty, build the index
-        the column exists for, and stamp the shared version. An empty
-        ``extra_digest`` is the honest value, not a placeholder -- it is
-        exactly what :func:`extra_digest` returns for a codec with no
-        extra mask, and the looser lookup is skipped for such a codec, so
-        no row is hidden by the empty key.
+        migration adds it empty, builds the index the column exists for,
+        and stamps the shared version. An empty ``extra_digest`` is the
+        honest value, not a placeholder -- it is exactly what
+        :func:`extra_digest` returns for a codec with no extra mask, and
+        the looser lookup is skipped for such a codec, so no row is
+        hidden by the empty key.
 
-        Every other column and every row is left alone, including
-        ensqsqed's reserved ``tier`` column: it was never written and is
-        not read, but dropping a column is a rewrite this migration has
-        no reason to make. The four indexes the adopters already spelled
-        with the shared names need no move; only ``records_kind_extra``
-        is new.
+        The shape is also nanosyned's v1, column for column, so the fence
+        cannot tell a stale file from a valid one: nanosyned's v1 digests
+        were hashed before routing bits joined the sound mask, and its
+        own v3 release backfilled them for that reason. Trusting the
+        stored strings would adopt such a file with keys that no
+        routing-aware lookup can find, splitting its duplicates silently.
+        When ``self.codec`` is present, every row's ``sound_digest``,
+        ``extra_digest`` and ``full_digest`` is therefore recomputed
+        through the module's own digest functions in the same transaction
+        as the ``ALTER``. For an adopter whose codec is the one that
+        wrote its file this is the identity -- the same mask over the
+        same bytes -- so the existing files' values do not move; for a
+        stale file it is the repair. A row whose ``kind`` the codec does
+        not declare is refused whole before any DDL runs: the recompute
+        has no mask to ask for that record, and adopting it would be the
+        silent corruption this branch exists to prevent.
 
-        The digests are not recomputed. They are strings the store only
-        compares, the codec that produced them is project-side, and the
-        shared module asks that same codec for the same key -- so a
-        recompute would need the instrument and would have nothing to
-        change.
+        With ``self.codec`` absent the migration is shape-only, as it
+        always was: a codec-less open cannot tell whose v1 file it is,
+        so the stored digests are trusted as the adopter codec's own.
+        Opening the file once with the codec is what repairs them.
+
+        Every other column is left alone, and so is every row value the
+        digests are not derived from, including ensqsqed's reserved
+        ``tier`` column: it was never written and is not read, but
+        dropping a column is a rewrite this migration has no reason to
+        make. The four indexes the adopters already spelled with the
+        shared names need no move; only ``records_kind_extra`` is new.
 
         All of it is one transaction. ``ALTER TABLE`` and a ``PRAGMA`` are
         DDL, for which sqlite3 opens no implicit transaction, so the
         transaction is opened by hand: a failure after the ``ALTER``
         leaves the file byte for byte as it was read, rather than half
-        migrated.
+        migrated. The kind check runs before that transaction, so a
+        refusal writes nothing at all.
         """
+        codec = self.codec
+        rows: list[tuple[int, str, bytes]] = []
+        if codec is not None:
+            rows = [
+                (int(row["id"]), str(row["kind"]), bytes(row["record"]))
+                for row in self._db.execute(
+                    "SELECT id, kind, record FROM records ORDER BY id"
+                )
+            ]
+            for record_id, kind, _record in rows:
+                if kind not in codec.kinds:
+                    raise RuntimeError(
+                        f"{self.path} holds record {record_id} of kind "
+                        f"{kind!r}, which this codec does not declare "
+                        f"(known kinds: {', '.join(sorted(codec.kinds))}). "
+                        "Refusing to migrate the file rather than recompute "
+                        "its digests with a mask that does not describe it."
+                    )
         with self._db.transaction():
             self._db.execute("BEGIN IMMEDIATE")
             self._db.execute(
@@ -1353,6 +1396,18 @@ class SyxLibrary:
                 "ADD COLUMN extra_digest TEXT NOT NULL DEFAULT ''"
             )
             self._db.execute(_CREATE_KIND_EXTRA)
+            if codec is not None:
+                for record_id, kind, record in rows:
+                    self._db.execute(
+                        "UPDATE records SET sound_digest = ?, "
+                        "extra_digest = ?, full_digest = ? WHERE id = ?",
+                        (
+                            sound_digest(record, kind, codec),
+                            extra_digest(record, kind, codec),
+                            full_digest(record),
+                            record_id,
+                        ),
+                    )
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # --- lifecycle -----------------------------------------------------------
