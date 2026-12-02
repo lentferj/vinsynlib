@@ -2474,7 +2474,9 @@ async def test_l_maps_every_preview_outcome(
     outcome: str, detail: str, expected: str, refused: bool
 ) -> None:
     previewer = FakePreviewer(outcome, detail)
-    screen = LibraryScreen(_store(), previewer=previewer)
+    screen = LibraryScreen(
+        _store(), previewer=previewer, write_gate=FakeGate()
+    )
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -2494,7 +2496,9 @@ async def test_a_failed_audition_after_a_verified_load_is_named() -> None:
     previewer = FakePreviewer(
         PREVIEW_VERIFIED, detail="audition failed: no voices"
     )
-    screen = LibraryScreen(_store(), previewer=previewer)
+    screen = LibraryScreen(
+        _store(), previewer=previewer, write_gate=FakeGate()
+    )
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -2512,7 +2516,9 @@ async def test_a_verified_load_with_a_played_audition_names_nothing() -> None:
     # A verified verdict with a successful audition carries no detail, and
     # the line stays the plain one.
     previewer = FakePreviewer(PREVIEW_VERIFIED, detail="", played=True)
-    screen = LibraryScreen(_store(), previewer=previewer)
+    screen = LibraryScreen(
+        _store(), previewer=previewer, write_gate=FakeGate()
+    )
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -2561,6 +2567,24 @@ async def test_l_refuses_without_a_previewer_or_mid_chain() -> None:
         assert "chain" in app.last_status
         assert app.last_status_refused is True
         assert previewer.calls == []
+
+
+async def test_l_refuses_without_a_write_gate() -> None:
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(_store(), previewer=previewer)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("l")
+        await pilot.pause()
+        assert (
+            app.last_status
+            == "preview: no write gate: the application did not pass one"
+        )
+        assert app.last_status_refused is True
+        assert previewer.calls == []
+        assert pilot.app.screen is screen
 
 
 # --- preview toggles ---------------------------------------------------------
@@ -2659,7 +2683,9 @@ async def test_toggles_are_session_only_without_a_path() -> None:
 
 async def test_auto_preview_fires_after_the_debounce_on_a_move() -> None:
     previewer = FakePreviewer(PREVIEW_VERIFIED)
-    screen = LibraryScreen(_store(), previewer=previewer)
+    screen = LibraryScreen(
+        _store(), previewer=previewer, write_gate=FakeGate()
+    )
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -2676,7 +2702,9 @@ async def test_auto_preview_fires_after_the_debounce_on_a_move() -> None:
 
 async def test_auto_preview_does_nothing_when_off() -> None:
     previewer = FakePreviewer(PREVIEW_VERIFIED)
-    screen = LibraryScreen(_store(), previewer=previewer)
+    screen = LibraryScreen(
+        _store(), previewer=previewer, write_gate=FakeGate()
+    )
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -2687,7 +2715,9 @@ async def test_auto_preview_does_nothing_when_off() -> None:
 
 async def test_auto_preview_is_skipped_behind_another_screen() -> None:
     previewer = FakePreviewer(PREVIEW_VERIFIED)
-    screen = LibraryScreen(_store(), previewer=previewer)
+    screen = LibraryScreen(
+        _store(), previewer=previewer, write_gate=FakeGate()
+    )
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()
@@ -2716,7 +2746,9 @@ async def test_auto_preview_is_skipped_while_gate_is_locked() -> None:
 
 async def test_refill_cancels_a_pending_auto_preview() -> None:
     previewer = FakePreviewer(PREVIEW_VERIFIED)
-    screen = LibraryScreen(_store(), previewer=previewer)
+    screen = LibraryScreen(
+        _store(), previewer=previewer, write_gate=FakeGate()
+    )
     async with CallbackApp().run_test() as pilot:
         await pilot.app.push_screen(screen)
         await pilot.pause()

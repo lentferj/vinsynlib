@@ -1935,12 +1935,12 @@ class LibraryScreen(ModalScreen[None]):
         The gate belongs to the application: this screen never owns a write
         path. Siblings spell "locked" two ways -- ``check()`` on a gate that
         records a refusal, and ``armed`` on the editor gate -- so both are
-        accepted. A missing gate is not a locked one; preview proceeds when
-        the application has no gate wired at all.
+        accepted. A missing gate is a wiring mistake, so the screen fails
+        closed like the adapters rather than previewing with no gate at all.
         """
         gate = self._write_gate
         if gate is None:
-            return None
+            return "no write gate: the application did not pass one"
         check = getattr(gate, "check", None)
         if callable(check):
             reason = check()
