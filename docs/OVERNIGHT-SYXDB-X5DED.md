@@ -782,7 +782,7 @@ step.
 | 4.5b | 2026-12-02 | capture/import TUI tests | opencode/iceman-free | x5ded 6b6ef0f; vinsynlib 60463bd | 1050p/18s; 897p | — | done; two gaps fed back |
 | 4.5c | 2026-12-02 | dedupe/send TUI tests | opencode/iceman-free | x5ded d7b63c4 | 1054p/18s | — | done; two-press dedupe, sender hand-off |
 | 4.5d | 2026-12-02 | app screen swap | opencode/iceman-free | x5ded 040775f | 1055p/18s | — | done; old 1,584-line screen deleted |
-| 4.6 | | conformance | | | | — | |
+| 4.6 | 2026-12-02 | conformance | opencode/iceman-free | x5ded 8e5b1a3 | 1056p/18s | — | done; `check_library_screen` green |
 | 4.H | | hardware pass 1 | orchestrator | — | | | |
 | 5.1 | | sqs delegation | | | | — | |
 | 6.1 | | x5ded docs | | | | — | |
