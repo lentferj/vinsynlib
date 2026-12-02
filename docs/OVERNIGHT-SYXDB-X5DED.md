@@ -787,11 +787,11 @@ step.
 | 5.1 | 2026-12-02 | sqs delegation | opencode/iceman-free | x5ded e2c41a0 | 1058p/18s then 1056p | — | done; no fixture disagreement |
 | 6.1 | 2026-12-02 | x5ded docs | opencode/iceman-free | x5ded 7ccec29 | lint/type/vulture green | — | done; adoption doc, plan note, README, Makefile |
 | 6.2 | 2026-12-02 | vinsynlib docs | opencode/iceman-free | vinsynlib cc92729 | ruff/format green | — | done; changelog extended, README unchanged |
-| 7 | | final gates | orchestrator | — | | — | |
-| 8 | | hardware pass 2 | orchestrator | — | | | |
-| 9.1 | | review | orchestrator + reviewers | — | | — | |
-| 9.2+ | | review fixes | | | | — | |
-| 9.last | | report | orchestrator | | | | |
+| 7 | 2026-12-02 | final gates | orchestrator | — | x5ded 1061p/18s; vinsynlib 898p; ruff/format/mypy/vulture/secrets/audits green | — | done |
+| 8 | 2026-12-02 | hardware pass 2 | orchestrator | x5ded 7ccec29 | backup identical sha 07b58107; capture 200; previews verified; restore exact | unit U2MIDI Pro 56:0, ch 3 | done |
+| 9.1 | 2026-12-02 | review | 3 reviewers (iceman-free, iceman-contributor-free, flint-40b-free) | — | read both diffs in full | — | done; 1 library + 3 minor findings, 1 declined |
+| 9.2+ | 2026-12-02 | review fixes | opencode/iceman-free | vinsynlib c38f9e3; x5ded 7c9cc1e 863c146 23e47ff | 898p; 1061p/18s | — | done |
+| 9.last | 2026-12-02 | report | orchestrator | vinsynlib run-log commit | both suites green | read-only status answered | done |
 
 ### Notes / deviations / fed-back library fixes
 
@@ -926,7 +926,53 @@ the unit actually answered, and why any deviation was taken.)
   it; the commit; any fed-back library fix and its commit; any accepted
   UX delta or skip, named verbatim._
 
+### Fed-back library fixes (complete list)
+
+- 1.3 `ui/library: a capture item may name its bank` — `vinsynlib 075dc05`
+  (`CaptureItem.source_label`, per-item provenance for a two-bank sweep).
+- 4.5b `ui/library: a refused sweep with no rows names its failures` —
+  `vinsynlib 60463bd` (a whole-bank refusal is reported, not hidden behind
+  "nothing to capture").
+- 9.2 `ui/library: a missing write gate refuses the preview` —
+  `vinsynlib c38f9e3` (the screen now fails closed like all three
+  adapters; the x5ded auto-preview test re-pins it, `x5ded 23e47ff`).
+- 1.2 `syxdb: the x5ded v1 store migrates` — `vinsynlib 47039e9` (fixture
+  and test only; the migration code was already able to read the shape).
+- Consumer-side infrastructure: the pre-commit mypy environment now
+  follows the adoption-branch pin (`x5ded 07f91bb`), because the isolated
+  hook environment cannot resolve `vinsynlib.syxdb` from the PyPI release.
+
 ### Review findings and dispositions
 
-(Step 9.2+ records each finding with severity, disposition and the
-commit that fixed it; declined findings carry their written reason.)
+Three reviewers read both diffs in full (one per repo plus a
+cross-cutting reviewer). Findings and dispositions:
+
+- **x5ded 1 (minor) — append dry-run omitted enrichment.** `db-send
+  --append --dry-run` with a device printed the plan without
+  `_fill_old_names`/`_add_combination_warnings`, unlike the unarmed and
+  real paths. Fixed: the dry-run branch enriches when a device is
+  present, with a test asserting the overwrite name and Bank-C warning
+  (`x5ded 7c9cc1e`).
+- **x5ded 2 (minor) — `full_digest` "validation".** Declined: the review
+  misread the wrapper; `full_digest` hashes `bytes(record)` exactly as
+  before, with no size/kind validation. The unknown-kind message change
+  is the recorded step-2.4 re-spelling.
+- **x5ded 3 (minor) — detail digests for raw bytes without a kind.**
+  Fixed: `_row_note` infers the kind from the record width (164/136)
+  when the match does not carry one, and stays silent for any other
+  width; tests added (`x5ded 863c146`).
+- **vinsynlib (no findings).** The reviewer verified the
+  `CaptureItem.source_label` fallback, the empty refused-sweep report,
+  the adopter fence, the x5ded fixture test and the changelog claims.
+- **cross-cutting 1 (low) — missing gate policy diverged.** The shared
+  screen treated a missing gate as open while every adapter refused.
+  Fixed in the library (fail closed, with a screen test) and re-pinned
+  on the x5ded side (`vinsynlib c38f9e3`, `x5ded 23e47ff`).
+- **cross-cutting 2 (low) — missing-gate auto-preview safety.** Same
+  fix/test: with no gate, enabling `a` and moving the cursor previews
+  nothing; the adoption doc records it.
+
+Post-fix verification: vinsynlib `898 passed` (ruff, format, mypy,
+vulture clean); x5ded `1061 passed / 18 skipped` (lint, typecheck,
+vulture, secrets, pip-audit, deptry green). The final hardware check was
+read-only: `x5cli status` answered on U2MIDI Pro 56:0 (channel 3).
