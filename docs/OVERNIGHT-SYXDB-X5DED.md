@@ -784,7 +784,7 @@ step.
 | 4.5d | 2026-12-02 | app screen swap | opencode/iceman-free | x5ded 040775f | 1055p/18s | — | done; old 1,584-line screen deleted |
 | 4.6 | 2026-12-02 | conformance | opencode/iceman-free | x5ded 7dbf72d | 1056p/18s | — | done; `check_library_screen` green |
 | 4.H | 2026-12-02 | hardware pass 1 | orchestrator | x5ded eb9c39e | backup 34,624 B sha 07b58107; capture 200; previews both verified; restore exact | unit U2MIDI Pro 56:0, ch 3 | done |
-| 5.1 | | sqs delegation | | | | — | |
+| 5.1 | 2026-12-02 | sqs delegation | opencode/iceman-free | x5ded e2c41a0 | 1058p/18s then 1056p | — | done; no fixture disagreement |
 | 6.1 | | x5ded docs | | | | — | |
 | 6.2 | | vinsynlib docs | | | | — | |
 | 7 | | final gates | orchestrator | — | | — | |
@@ -799,6 +799,14 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 5.1: the container is `is_sqs` + `read_sqs_bytes(...).banks`; `bodies`
+  is not needed because x5ded parses a SysEx message stream, not fixed
+  slots. No fixture disagreed with the legacy walk. The first version
+  added a speculative prefix/fallback re-slice for listed-dialect
+  messages before the first FORM; the orchestrator removed it and kept
+  the library's documented rule (such a message belongs to no bank,
+  the same model ensqsqed adopted). `_sqs_slices`/`_sysex_spans` are
+  gone.
 - 4.H hardware pass (unit U2MIDI Pro, 56:0, channel 3): full backup
   `~/temp/x5ded-exports/x5ded-preadopt-20261202-014706.syx` (34,624 B,
   sha256 `07b58107…`). Capture inserted 200 rows (100+100) with 4,950
