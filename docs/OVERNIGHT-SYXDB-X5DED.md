@@ -783,7 +783,7 @@ step.
 | 4.5c | 2026-12-02 | dedupe/send TUI tests | opencode/iceman-free | x5ded d7b63c4 | 1054p/18s | — | done; two-press dedupe, sender hand-off |
 | 4.5d | 2026-12-02 | app screen swap | opencode/iceman-free | x5ded 040775f | 1055p/18s | — | done; old 1,584-line screen deleted |
 | 4.6 | 2026-12-02 | conformance | opencode/iceman-free | x5ded 7dbf72d | 1056p/18s | — | done; `check_library_screen` green |
-| 4.H | | hardware pass 1 | orchestrator | — | | | |
+| 4.H | 2026-12-02 | hardware pass 1 | orchestrator | x5ded eb9c39e | backup 34,624 B sha 07b58107; capture 200; previews both verified; restore exact | unit U2MIDI Pro 56:0, ch 3 | done |
 | 5.1 | | sqs delegation | | | | — | |
 | 6.1 | | x5ded docs | | | | — | |
 | 6.2 | | vinsynlib docs | | | | — | |
@@ -799,6 +799,19 @@ step.
   index dependency now (it is on PyPI)"; that is stale under the branch
   pin and is fixed in step 6.1 (outside step 0.3's allowed file).
 
+- 4.H hardware pass (unit U2MIDI Pro, 56:0, channel 3): full backup
+  `~/temp/x5ded-exports/x5ded-preadopt-20261202-014706.syx` (34,624 B,
+  sha256 `07b58107…`). Capture inserted 200 rows (100+100) with 4,950
+  duplicate warnings (Bank C is 100 identical init combinations). Program
+  row 1 → A99 changed the slot to the row's own digest and verified by
+  read-back; combination row 101 → C99 was byte-identical because the
+  bank holds that same init combination. `X5Previewer` verified both
+  kinds byte-for-byte, audition `played=True` on the program, and the
+  program edit-mode read-back is the loaded program (the §14.5 question
+  is settled for the library path too). `restore-full` did not finish in
+  the 300 s window; the two touched slots were restored from the same
+  backup through the record-scoped path and matched the pre-test digests
+  exactly (`docs/RESOLUTION_NOTES.md` §15, x5ded eb9c39e).
 - 4.5b-fix: the factory now resolves `app.library` itself: `None` → the
   bound default, a store passes through, a path opens the bound
   `x5.syxdb.SyxLibrary`, and anything else is a `ValueError` rather than
