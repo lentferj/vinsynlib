@@ -786,7 +786,7 @@ step.
 | 4.H | 2026-12-02 | hardware pass 1 | orchestrator | x5ded eb9c39e | backup 34,624 B sha 07b58107; capture 200; previews both verified; restore exact | unit U2MIDI Pro 56:0, ch 3 | done |
 | 5.1 | 2026-12-02 | sqs delegation | opencode/iceman-free | x5ded e2c41a0 | 1058p/18s then 1056p | — | done; no fixture disagreement |
 | 6.1 | 2026-12-02 | x5ded docs | opencode/iceman-free | x5ded 7ccec29 | lint/type/vulture green | — | done; adoption doc, plan note, README, Makefile |
-| 6.2 | 2026-12-02 | vinsynlib docs | opencode/iceman-free | vinsynlib 2e0f6a1 | ruff/format green | — | done; changelog extended, README unchanged |
+| 6.2 | 2026-12-02 | vinsynlib docs | opencode/iceman-free | vinsynlib cc92729 | ruff/format green | — | done; changelog extended, README unchanged |
 | 7 | | final gates | orchestrator | — | | — | |
 | 8 | | hardware pass 2 | orchestrator | — | | | |
 | 9.1 | | review | orchestrator + reviewers | — | | — | |
