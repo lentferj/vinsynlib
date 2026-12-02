@@ -926,6 +926,35 @@ the unit actually answered, and why any deviation was taken.)
   it; the commit; any fed-back library fix and its commit; any accepted
   UX delta or skip, named verbatim._
 
+### Post-run review round (2026-12-02, second review)
+
+A follow-up branch review of `x5ded:syxdb-library` raised four findings; all
+fixed on the branch, no library change needed:
+
+- **Legacy-fixture tool pinned.** `tools/dump_legacy_v1_fixture.py` built its
+  fixture through the project store, which after the cutover writes the
+  *shared* schema; the tool silently produced a different file
+  (`extra_digest` present) under a legacy name. It now pins the legacy v1 DDL
+  and insert SQL verbatim, derives digests from the name+FX mask inline,
+  asserts the legacy shape after writing, and a new test
+  (`tests/test_legacy_fixture_tool.py`) proves the output stays
+  byte-identical to the committed fixture (`46b6c218…`).
+- **Native `.sqs` refusal documented.** `docs/SYXDB-ADOPTION.md` now records
+  that a MidiQuest-native banked container raises `SqsUnsupported` (a clean
+  `error:` line in the CLI, a refusal in the browser) where the local walk
+  used to report "inserted 0".
+- **Gate spellings duck-guarded.** `X5CaptureSource`/`X5Previewer` busy
+  checks and `X5Sender`/`X5Previewer` gate refusals now accept the family's
+  two spellings (`check()` authoritative, else `armed`/`refuse(what)`) and
+  treat a gate with neither as open, instead of raising `AttributeError` on
+  a mis-wired seam; a missing gate still fails closed.
+- **No `__getattr__` on the store wrapper.** `x5/syxdb.SyxLibrary` spells its
+  surface explicitly, so `hasattr` is truthful and a typo stays a typo.
+
+Post-fix gates: x5ded full suite green (count in the table row below);
+lint, typecheck, vulture, secrets clean; the fixture tool reproduces the
+committed fixture byte for byte.
+
 ### Fed-back library fixes (complete list)
 
 - 1.3 `ui/library: a capture item may name its bank` — `vinsynlib 075dc05`
