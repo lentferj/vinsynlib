@@ -1098,6 +1098,11 @@ class _LockedConnection:
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._closed = False
+        # Nesting depth of active transactions on this connection. Zero means
+        # no transaction is open; the outermost context commits or rolls back
+        # the whole thing, while nested ones use savepoints so an inner
+        # failure can be contained without leaking partial writes.
+        self._tx_depth = 0
 
     def execute(self, sql: str, parameters: Sequence[Any] = ()) -> _Result:
         with self._lock:
@@ -1114,14 +1119,41 @@ class _LockedConnection:
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[None]:
-        """Run a block as one transaction, rolling back on any exception."""
+        """Run a block as one transaction, rolling back on any exception.
+
+        Transactions nest safely. The outermost context is the only one that
+        commits or rolls the whole transaction back; a nested context uses a
+        SAVEPOINT, so an exception inside it rolls back only that inner work
+        and can be caught by the caller without leaking partial writes into
+        the still-open outer transaction. The RLock stays re-entrant, so a
+        statement issued inside a transaction takes the lock again harmlessly.
+        """
         with self._lock:
+            outer = self._tx_depth == 0
+            self._tx_depth += 1
+            savepoint = f"sp_{self._tx_depth}"
+            if outer:
+                # Start a real transaction so nested savepoints (and the
+                # writes made inside them) stay part of this one context
+                # instead of each committing on release.
+                self._db.execute("BEGIN")
+            else:
+                self._db.execute(f"SAVEPOINT {savepoint}")
             try:
                 yield
             except BaseException:
-                self._db.rollback()
+                if outer:
+                    self._db.rollback()
+                else:
+                    self._db.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self._db.execute(f"RELEASE SAVEPOINT {savepoint}")
+                self._tx_depth -= 1
                 raise
-            self._db.commit()
+            if outer:
+                self._db.commit()
+            else:
+                self._db.execute(f"RELEASE SAVEPOINT {savepoint}")
+            self._tx_depth -= 1
 
     def close(self) -> None:
         with self._lock:
@@ -1344,9 +1376,8 @@ class SyxLibrary:
         the shared one. The other four indexes already carry the shared
         names and definitions; nothing needs to move for them.
 
-        All of it is one transaction: the sqlite3 module opens an implicit
-        transaction for DML only, and this is DDL plus a PRAGMA, so the
-        transaction that makes the migration atomic is opened by hand. A
+        All of it is one transaction: the migration context opens it (with
+        an explicit BEGIN, since DDL and PRAGMA take no implicit one), so a
         step that fails rolls the whole rename back and the file is left
         byte for byte as it was read.
 
@@ -1364,7 +1395,6 @@ class SyxLibrary:
         the table is renamed in place rather than rebuilt to lose it.
         """
         with self._db.transaction():
-            self._db.execute("BEGIN IMMEDIATE")
             self._db.execute(
                 "ALTER TABLE records "
                 "RENAME COLUMN remap_digest TO extra_digest"
@@ -1419,7 +1449,7 @@ class SyxLibrary:
 
         All of it is one transaction. ``ALTER TABLE`` and a ``PRAGMA`` are
         DDL, for which sqlite3 opens no implicit transaction, so the
-        transaction is opened by hand: a failure after the ``ALTER``
+        migration context opens it explicitly: a failure after the ``ALTER``
         leaves the file byte for byte as it was read, rather than half
         migrated. The kind check runs before that transaction, so a
         refusal writes nothing at all.
@@ -1443,7 +1473,6 @@ class SyxLibrary:
                         "its digests with a mask that does not describe it."
                     )
         with self._db.transaction():
-            self._db.execute("BEGIN IMMEDIATE")
             self._db.execute(
                 "ALTER TABLE records "
                 "ADD COLUMN extra_digest TEXT NOT NULL DEFAULT ''"
@@ -1483,7 +1512,14 @@ class SyxLibrary:
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[None]:
-        """Run a multi-row operation under the lock, committed once."""
+        """Run a multi-row operation under the lock, committed once.
+
+        Safe to nest: an inner ``transaction()`` (including those entered by
+        the public writing methods such as :meth:`insert_record`) uses a
+        savepoint and commits only at the outermost boundary, so an exception
+        in an outer block rolls back the inner writes too. Rollback on
+        exception is preserved at every level.
+        """
         with self._db.transaction():
             yield
 

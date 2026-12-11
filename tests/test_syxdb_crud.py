@@ -460,3 +460,24 @@ def test_count_filters_by_kind(library: SyxLibrary) -> None:
     assert library.count(kind="patch") == 2
     assert library.count(kind="combi") == 1
     assert library.count(kind="bogus") == 0
+
+
+def test_outer_tx_rolls_back_public_writes(library: SyxLibrary) -> None:
+    with pytest.raises(RuntimeError, match="boom"), library.transaction():
+        record_id = library.insert_record(PATCH, kind="patch")
+        library.set_tags(record_id, "tagged")
+        raise RuntimeError("boom")
+    assert library.count() == 0
+
+
+def test_nested_transaction_savepoint(library: SyxLibrary) -> None:
+    with library.transaction():
+        valid_id = library.insert_record(PATCH, kind="patch")
+        try:
+            with library.transaction():
+                library.insert_record(PATCH, kind="patch")
+                raise RuntimeError("inner boom")
+        except RuntimeError:
+            pass
+        assert library.get(valid_id).tags == ""
+    assert library.count() == 1
