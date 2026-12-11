@@ -1393,6 +1393,67 @@ async def test_dry_run_import_counts_without_writing() -> None:
     assert store.count() == 1
 
 
+async def test_dry_run_counts_a_duplicate_inside_the_incoming_set() -> None:
+    preview_store = SyxLibrary(":memory:", codec=ImportCodec())
+    preview = dry_run_import(
+        preview_store, [FRESH, FRESH], DuplicatePolicy.DISCARD_FULL
+    )
+    assert preview.would_insert == 1
+    assert len(preview.skipped) == 1
+    assert len(preview.asked) == 0
+    assert preview_store.count() == 0
+
+    live_store = SyxLibrary(":memory:", codec=ImportCodec())
+    screen = LibraryScreen(live_store, import_source=lambda: [FRESH, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        screen._run_import(
+            [FRESH, FRESH], DuplicatePolicy.DISCARD_FULL, apply=True
+        )
+        await pilot.pause()
+        assert live_store.count() == 1
+        app = cast(CallbackApp, pilot.app)
+        assert "imported 1, skipped 1, asked 0" in app.last_status
+    preview_store.close()
+    live_store.close()
+
+
+def test_dry_run_counts_only_the_first_of_repeated_incoming_rows() -> None:
+    other = SourceRow("Other", b"IJ\x07\x02\x03\x09", "patch", slot=5)
+    store = SyxLibrary(":memory:", codec=ImportCodec())
+    preview = dry_run_import(
+        store, [FRESH, FRESH, other], DuplicatePolicy.DISCARD_FULL
+    )
+    assert preview.would_insert == 2
+    assert len(preview.skipped) == 1
+    assert len(preview.asked) == 0
+    assert store.count() == 0
+    store.close()
+
+
+def test_dry_run_still_counts_existing_rows_and_bypass_reports_all() -> None:
+    store = _import_store()
+    # FULL duplicates the stored row; the second FRESH duplicates the
+    # first FRESH this same run would have stored.
+    preview = dry_run_import(
+        store, [FULL, FRESH, FRESH], DuplicatePolicy.DISCARD_FULL
+    )
+    assert preview.would_insert == 1
+    assert len(preview.skipped) == 2
+    assert len(preview.asked) == 0
+    assert store.count() == 1
+
+    bypassed = dry_run_import(
+        store, [FULL, FRESH, FRESH], DuplicatePolicy.BYPASS
+    )
+    assert bypassed.would_insert == 3
+    assert len(bypassed.skipped) == 0
+    assert len(bypassed.asked) == 0
+    assert store.count() == 1
+    store.close()
+
+
 async def test_screen_dry_run_walks_without_prompts_or_inserts() -> None:
     store = _import_store()
     screen = LibraryScreen(store, import_source=lambda: [FULL, FRESH])

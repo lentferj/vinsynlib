@@ -389,16 +389,55 @@ def dry_run_import(
     ``Ask`` is counted when it would be raised, not answered -- the whole
     point of a dry run is that no human is asked anything. Bypass skips
     lookup entirely, exactly as a live run does.
+
+    The walk simulates its own accumulation: a row that would be stored
+    is also stored in a scratch in-memory library, so a later incoming
+    row is matched against the rows this run has already accepted, not
+    only against the store as it stood at the start. Without that, a
+    bank containing the same patch twice reports both copies as new,
+    while a live run inserts the first and skips (or asks about) the
+    second. An ``Ask`` is not stored in the scratch either -- a dry run
+    cannot assume the human's answer, so it cannot put the row where a
+    later lookup would find it. With no codec there is no scratch (and
+    no accumulation to simulate): the lookup itself refuses, exactly as
+    a live run's does, before any decision is reached.
     """
     result = DryRunResult()
-    for row in rows:
-        decision = _policy_decision(library, row, policy)
-        if isinstance(decision, Skip):
-            result.skipped.append(decision)
-        elif isinstance(decision, Ask):
-            result.asked.append(decision)
-        else:
+    if policy is DuplicatePolicy.BYPASS:
+        for _row in rows:
             result.record_would_insert()
+        return result
+    codec = getattr(library, "codec", None)
+    scratch = (
+        SyxLibrary(":memory:", codec=codec) if codec is not None else None
+    )
+    accepted = 0
+    try:
+        for row in rows:
+            matches = library.find_matches(row.record, row.kind)
+            if scratch is not None and accepted:
+                matches += scratch.find_matches(row.record, row.kind)
+                # One store's lookup falls back to the extra digest only
+                # when its sound lookup found nothing, so a remap hit
+                # from either side must yield to a sound hit from the
+                # other -- combined, the pair is one lookup, not two.
+                if any(match.tier != "remap" for match in matches):
+                    matches = [
+                        match for match in matches if match.tier != "remap"
+                    ]
+            decision = apply_policy(matches, policy)
+            if isinstance(decision, Skip):
+                result.skipped.append(decision)
+            elif isinstance(decision, Ask):
+                result.asked.append(decision)
+            else:
+                result.record_would_insert()
+                if scratch is not None:
+                    scratch.insert_record(row.record, kind=row.kind)
+                    accepted += 1
+    finally:
+        if scratch is not None:
+            scratch.close()
     return result
 
 
