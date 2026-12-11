@@ -2467,10 +2467,15 @@ class FakePreviewer:
         self.outcome = outcome
         self.detail = detail
         self.played = played
-        self.calls: list[tuple[bytes, str]] = []
+        self.calls: list[tuple[bytes, str, bool]] = []
+        self.auditions = 0
 
-    def preview(self, record: bytes, kind: str) -> PreviewResult:
-        self.calls.append((bytes(record), kind))
+    def preview(
+        self, record: bytes, kind: str, *, play: bool = False
+    ) -> PreviewResult:
+        self.calls.append((bytes(record), kind, play))
+        if play:
+            self.auditions += 1
         return PreviewResult(self.outcome, self.detail, self.played)
 
 
@@ -2532,7 +2537,7 @@ async def test_l_maps_every_preview_outcome(
         await pilot.pause()
         assert app.last_status == expected
         assert app.last_status_refused is refused
-        assert previewer.calls == [(b"AB\x01\x02\x03", "patch")]
+        assert previewer.calls == [(b"AB\x01\x02\x03", "patch", False)]
         assert pilot.app.screen is screen
 
 
@@ -2728,6 +2733,38 @@ async def test_toggles_are_session_only_without_a_path() -> None:
     assert LibraryScreen(_store())._auto_play is False
 
 
+async def test_auto_play_reaches_the_preview_adapter(tmp_path: Any) -> None:
+    # ``p`` is the only switch for auditioning: with it off the adapter is
+    # told not to play, and the next preview after toggling it on is told
+    # to. Both the manual ``l`` and the debounced path share this call.
+    path = tmp_path / "ui-state.toml"
+    previewer = FakePreviewer(PREVIEW_VERIFIED)
+    screen = LibraryScreen(
+        _store(),
+        previewer=previewer,
+        write_gate=FakeGate(),
+        ui_state_path=str(path),
+    )
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("l")
+        await pilot.pause()
+        assert previewer.calls == [(b"AB\x01\x02\x03", "patch", False)]
+        assert previewer.auditions == 0
+        await pilot.press("p")
+        await pilot.pause()
+        await pilot.press("l")
+        await pilot.pause()
+        assert previewer.calls[-1] == (b"AB\x01\x02\x03", "patch", True)
+        assert previewer.auditions == 1
+        # The toggle was persisted on the way, so a fresh screen loads it.
+        settings = config.Settings("vinsynlib", str(tmp_path / "config.toml"))
+        assert settings.load_ui_bool("library.autoplay", str(path)) is True
+    second = LibraryScreen(_store(), ui_state_path=str(path))
+    assert second._auto_play is True
+
+
 async def test_auto_preview_fires_after_the_debounce_on_a_move() -> None:
     previewer = FakePreviewer(PREVIEW_VERIFIED)
     screen = LibraryScreen(
@@ -2743,7 +2780,7 @@ async def test_auto_preview_fires_after_the_debounce_on_a_move() -> None:
         await pilot.pause()
         assert previewer.calls == []  # the debounce has not elapsed yet
         await pilot.pause(0.6)
-        assert previewer.calls == [(b"AB\x04\x05\x06", "patch")]
+        assert previewer.calls == [(b"AB\x04\x05\x06", "patch", False)]
         assert pilot.app.last_status == "preview: loaded and verified"
 
 

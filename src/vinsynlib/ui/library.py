@@ -279,10 +279,14 @@ class Previewer(Protocol):
     """Load, read back and classify a record without storing anything.
 
     The adapter owns the write-gate check and reports a
-    :data:`PREVIEW_REFUSED` result when it is locked.
+    :data:`PREVIEW_REFUSED` result when it is locked. Auditioning is the
+    caller's choice: the adapter must not play the record when ``play`` is
+    false.
     """
 
-    def preview(self, record: bytes, kind: str) -> PreviewResult: ...
+    def preview(
+        self, record: bytes, kind: str, *, play: bool = False
+    ) -> PreviewResult: ...
 
 
 class _ImportConfirmScreen(ConfirmScreen):
@@ -2061,7 +2065,9 @@ class LibraryScreen(ModalScreen[None]):
             return
         self._preview_in_flight = True
         try:
-            result = previewer.preview(record.record, record.kind)
+            result = previewer.preview(
+                record.record, record.kind, play=self._auto_play
+            )
         except Exception as exc:
             result = PreviewResult(PREVIEW_FAILED, detail=str(exc))
         finally:

@@ -48,7 +48,9 @@ class SenderOnly:
 class PreviewOnly:
     """An adapter that can only inspect a record."""
 
-    def preview(self, record: bytes, kind: str) -> PreviewResult:
+    def preview(
+        self, record: bytes, kind: str, *, play: bool = False
+    ) -> PreviewResult:
         return PreviewResult(PREVIEW_VERIFIED, detail=f"{kind}:{len(record)}")
 
 
