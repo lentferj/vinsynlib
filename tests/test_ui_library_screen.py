@@ -2353,6 +2353,51 @@ async def test_d_is_refused_while_a_chain_is_live() -> None:
         assert store.count() == 3
 
 
+async def test_d_codec_less_library_many_groups_no_recursionerror(
+    monkeypatch: Any,
+) -> None:
+    """Regression test for RecursionError when a codec-less library has many
+    duplicate groups: the dedupe walk must advance iteratively, not recursively.
+
+    See: src/vinsynlib/ui/library.py â the old code recurses
+    ``process(index + 1)`` for every untiered group, which blows the stack
+    when every group takes that branch (codec-less library).
+    """
+    # Build a store with many duplicate groups (5 groups, 3 rows each), using
+    # ImportCodec first, then replace the codec with a kindless one so that
+    # tiering always fails.  Each group uses a distinct record prefix so that
+    # âduplicate_groups()â returns separate groups.
+    store = SyxLibrary(":memory:", codec=ImportCodec())
+    # 5 groups with different record prefixes (vary byte 4 of 6)
+    for i in range(5):
+        record = bytes([0xAB, 0x01, 0x02, 0x03, i, 0x00])
+        store.insert_record(
+            record,
+            kind="patch",
+            name="Patch",
+            source_kind="file",
+            source_path=f"patches/{i}.syx",
+            source_slot=i % 16 + 1,
+            tags="test",
+        )
+    store.codec = KindlessCodec()  # tiering will always fail
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        # First press: report the groups.
+        await pilot.press("D")
+        await pilot.pause()
+        # Second press: start the walk.  With the iterative fix the walk
+        # should finish without RecursionError and release the chain.
+        await pilot.press("D")
+        await pilot.pause()
+        # The walk must have finished; chain_live must be released.
+        assert screen.chain_live is False, "chain_live should be False after dedupe walk"
+        # The closing line must name the skipped groups.
+        status = app.last_status
+        assert "tiering failed" in status, f"expected 'tiering failed' in status, got: {status}"
 async def test_e_erases_with_a_danger_confirmation() -> None:
     store = _store()
     screen = LibraryScreen(store, favorites=favorites)

@@ -1957,17 +1957,23 @@ class LibraryScreen(ModalScreen[None]):
 
         def process(index: int) -> None:
             """Refuse or confirm one group, then hand on to the next."""
-            if not live():
-                return
-            if index >= len(groups):
+            # Iteratively skip untiered groups instead of recursing,
+            # so a codec-less library with many groups does not blow the
+            # stack into a RecursionError.
+            while index < len(groups):
+                if not live():
+                    return
+                group = groups[index]
+                best = group.best
+                count = len(group.others)
+                pairs = tiers_for(group)
+                if pairs is not None:
+                    break
+                # Group was untiered; advance past it.
+                index += 1
+            else:
+                # Reached the end without a tierable group.
                 finish()
-                return
-            group = groups[index]
-            best = group.best
-            count = len(group.others)
-            pairs = tiers_for(group)
-            if pairs is None:
-                process(index + 1)
                 return
             details = "; ".join(
                 f"row {row.id} '{_literal(row.name)}': "
