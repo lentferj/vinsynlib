@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -124,7 +125,7 @@ def test_memory_store_needs_no_app_name(
         raise AssertionError(":memory: must not create directories")
 
     monkeypatch.setattr(favorites, "data_dir", refuse_app_name)
-    monkeypatch.setattr(syxdb.os, "makedirs", refuse_directories)
+    monkeypatch.setattr(os, "makedirs", refuse_directories)
     with SyxLibrary(":memory:", codec=codec) as store:
         record_id = store.insert_record(b"CD\x33\x44", kind="patch")
         assert store.get(record_id).record == b"CD\x33\x44"

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -58,7 +59,7 @@ def test_memory_store_creates_no_directories(
         raise AssertionError(":memory: must not create directories")
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(syxdb.os, "makedirs", refuse)
+    monkeypatch.setattr(os, "makedirs", refuse)
     with SyxLibrary(":memory:") as library:
         library._db.execute("CREATE TABLE probe (x INTEGER)")
     assert list(tmp_path.iterdir()) == []
@@ -173,7 +174,9 @@ def test_result_exposes_fetched_rows_and_rowcount(tmp_path: Path) -> None:
         assert list(updated) == []
 
         rows = library._db.execute("SELECT id, rating FROM records")
-        assert rows.fetchone()["rating"] == 3
+        fetched = rows.fetchone()
+        assert fetched is not None
+        assert fetched["rating"] == 3
         assert [row["id"] for row in rows.fetchall()] == [1]
 
 

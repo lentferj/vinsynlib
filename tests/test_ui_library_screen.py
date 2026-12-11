@@ -11,8 +11,8 @@ import sys
 from typing import Any, ClassVar, cast
 
 import pytest
-from textual.app import App
 from textual.binding import Binding
+from textual.screen import Screen
 from textual.widgets import DataTable, Input, Static
 
 import vinsynlib.ui.library as library_module
@@ -58,16 +58,20 @@ class CallbackApp(BrowserApp):
     implementation; real applications wire the callback the same way.
     """
 
-    def push_screen(
+    def push_screen(  # type: ignore[override]
         self,
         screen: object,
         callback: Any = None,
         *,
         wait_for_dismiss: bool = False,
     ) -> Any:
-        return App.push_screen(
-            self, screen, callback, wait_for_dismiss=wait_for_dismiss
+        return super().push_screen(
+            screen, callback, wait_for_dismiss=wait_for_dismiss
         )
+
+
+def _app(pilot: Any) -> CallbackApp:
+    return cast(CallbackApp, pilot.app)
 
 
 class FakeCodec(RecordCodec):
@@ -160,7 +164,8 @@ def test_library_imports_without_textual_markup() -> None:
     # and the module reloaded again for the tests that follow.
     original = sys.modules.get("textual.markup")
     had_markup = "textual.markup" in sys.modules
-    sys.modules["textual.markup"] = None
+    modules = cast(dict[str, Any], sys.modules)
+    modules["textual.markup"] = None
     try:
         reloaded = importlib.reload(library_module)
         assert reloaded._literal("[red]hi[/red]") == r"\[red]hi\[/red]"
@@ -177,9 +182,9 @@ def test_library_imports_without_textual_markup() -> None:
         assert reloaded._literal("a\\") == "a\\\\"
     finally:
         if had_markup:
-            sys.modules["textual.markup"] = original
+            modules["textual.markup"] = original
         else:
-            sys.modules.pop("textual.markup", None)
+            modules.pop("textual.markup", None)
         importlib.reload(library_module)
 
 
@@ -842,7 +847,7 @@ async def test_push_source_says_waiting_then_walks_the_staged_rows() -> None:
         await _pick_policy(pilot, 1)
         assert pilot.app.screen is screen
         assert store.count() == 3
-        assert "imported 2, skipped 0, asked 0" in pilot.app.last_status
+        assert "imported 2, skipped 0, asked 0" in _app(pilot).last_status
         assert screen.chain_live is False
 
 
@@ -978,7 +983,7 @@ async def test_bypass_inserts_all_rows_without_prompts() -> None:
         await _pick_policy(pilot, 1)
         assert pilot.app.screen is screen
         assert store.count() == 3
-        assert "imported 2, skipped 0, asked 0" in pilot.app.last_status
+        assert "imported 2, skipped 0, asked 0" in _app(pilot).last_status
         assert screen.chain_live is False
         assert screen.query_one("#library-table", DataTable).row_count == 3
 
@@ -993,7 +998,7 @@ async def test_discard_full_skips_a_full_duplicate() -> None:
         await pilot.pause()
         await _pick_policy(pilot, 2)
         assert store.count() == 2
-        assert "imported 1, skipped 1, asked 0" in pilot.app.last_status
+        assert "imported 1, skipped 1, asked 0" in _app(pilot).last_status
         assert pilot.app.screen is screen
 
 
@@ -1007,7 +1012,7 @@ async def test_discard_sound_skips_fx_only_duplicates_too() -> None:
         await pilot.pause()
         await _pick_policy(pilot, 3)
         assert store.count() == 2
-        assert "imported 1, skipped 1, asked 0" in pilot.app.last_status
+        assert "imported 1, skipped 1, asked 0" in _app(pilot).last_status
         assert pilot.app.screen is screen
 
 
@@ -1032,7 +1037,7 @@ async def test_per_hit_yes_inserts_and_names_the_tier() -> None:
         await pilot.pause()
         assert pilot.app.screen is screen
         assert store.count() == 3
-        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+        assert "imported 2, skipped 0, asked 1" in _app(pilot).last_status
         assert screen.chain_live is False
 
 
@@ -1059,7 +1064,7 @@ async def test_row_note_speaks_in_the_duplicate_prompt() -> None:
         await pilot.press("y")
         await pilot.pause()
         assert store.count() == 3
-        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+        assert "imported 2, skipped 0, asked 1" in _app(pilot).last_status
 
 
 async def test_row_note_s_receives_the_row_then_the_pair_bytes() -> None:
@@ -1155,7 +1160,7 @@ async def test_the_duplicate_prompt_has_no_note_without_the_seam() -> None:
         await pilot.press("y")
         await pilot.pause()
         assert store.count() == 3
-        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+        assert "imported 2, skipped 0, asked 1" in _app(pilot).last_status
 
 
 async def test_per_hit_no_discards_the_row() -> None:
@@ -1171,7 +1176,7 @@ async def test_per_hit_no_discards_the_row() -> None:
         await pilot.pause()
         assert pilot.app.screen is screen
         assert store.count() == 2
-        assert "imported 1, skipped 1, asked 1" in pilot.app.last_status
+        assert "imported 1, skipped 1, asked 1" in _app(pilot).last_status
         assert screen.chain_live is False
 
 
@@ -1201,17 +1206,15 @@ async def test_per_hit_none_makes_no_decision_and_asks_again() -> None:
         assert isinstance(pilot.app.screen, ConfirmScreen)
         assert pilot.app.screen is not modal
         assert "Keep row 1 'Full'?" in str(
-            cast(ConfirmScreen, pilot.app.screen)
-            .query_one("#confirm-prompt")
-            .render()
+            pilot.app.screen.query_one("#confirm-prompt").render()
         )
         assert store.count() == 1
         assert screen.chain_live is True
         await pilot.press("n")
         await pilot.pause()
-        assert pilot.app.screen is screen
+        assert pilot.app.screen is cast(Screen[Any], screen)
         assert store.count() == 2
-        assert "imported 1, skipped 1, asked 1" in pilot.app.last_status
+        assert "imported 1, skipped 1, asked 1" in _app(pilot).last_status
         assert screen.chain_live is False
 
 
@@ -1231,7 +1234,7 @@ async def test_per_hit_none_dismissal_then_yes_stores_the_row() -> None:
         await pilot.pause()
         assert pilot.app.screen is screen
         assert store.count() == 3
-        assert "imported 2, skipped 0, asked 1" in pilot.app.last_status
+        assert "imported 2, skipped 0, asked 1" in _app(pilot).last_status
         assert screen.chain_live is False
 
 
@@ -1263,8 +1266,8 @@ async def test_per_hit_none_dismissal_leaves_stop_reachable() -> None:
         assert pilot.app.screen is screen
         assert store.count() == 2  # the original row plus the one kept
         assert screen.chain_live is False
-        assert "stopped:" in pilot.app.last_status
-        assert "asked 2" in pilot.app.last_status
+        assert "stopped:" in _app(pilot).last_status
+        assert "asked 2" in _app(pilot).last_status
 
 
 @pytest.mark.parametrize("index", [2, 3])
@@ -1285,7 +1288,7 @@ async def test_remap_match_forces_a_prompt_under_discard_policies(
         await pilot.press("y")
         await pilot.pause()
         assert store.count() == 3
-        assert "asked 1" in pilot.app.last_status
+        assert "asked 1" in _app(pilot).last_status
 
 
 async def test_stop_keeps_the_rows_already_inserted() -> None:
@@ -1309,8 +1312,8 @@ async def test_stop_keeps_the_rows_already_inserted() -> None:
         assert pilot.app.screen is screen
         assert store.count() == 2  # the original row plus the one kept
         assert screen.chain_live is False
-        assert "stopped:" in pilot.app.last_status
-        assert "kept 1 row(s)" in pilot.app.last_status
+        assert "stopped:" in _app(pilot).last_status
+        assert "kept 1 row(s)" in _app(pilot).last_status
 
 
 async def test_stop_reverts_exactly_the_rows_this_run_inserted() -> None:
@@ -1333,7 +1336,7 @@ async def test_stop_reverts_exactly_the_rows_this_run_inserted() -> None:
         assert pilot.app.screen is screen
         assert {row.id for row in store.list_records()} == before
         assert screen.chain_live is False
-        assert "reverted 1 row(s)" in pilot.app.last_status
+        assert "reverted 1 row(s)" in _app(pilot).last_status
 
 
 async def test_stop_with_no_inserts_skips_the_keep_or_revert_choice() -> None:
@@ -1350,7 +1353,7 @@ async def test_stop_with_no_inserts_skips_the_keep_or_revert_choice() -> None:
         assert pilot.app.screen is screen
         assert store.count() == 1
         assert screen.chain_live is False
-        assert "stopped:" in pilot.app.last_status
+        assert "stopped:" in _app(pilot).last_status
 
 
 async def test_import_carries_row_annotations() -> None:
@@ -1640,7 +1643,7 @@ async def test_large_bypass_import_walks_in_a_loop() -> None:
             for row in store.list_records()
             if row.source_slot == 9999
         ] == [9999]
-        assert pilot.app.last_status == "imported 1201, skipped 0, asked 0"
+        assert _app(pilot).last_status == "imported 1201, skipped 0, asked 0"
         assert screen.chain_live is False
     store.close()
 
@@ -1671,7 +1674,7 @@ async def test_bypass_refills_only_every_25_inserts(
         await pilot.pause()
         await _pick_policy(pilot, 1)
         assert store.count() == 60
-        assert pilot.app.last_status == "imported 60, skipped 0, asked 0"
+        assert _app(pilot).last_status == "imported 60, skipped 0, asked 0"
         # insert 1, 25 and 50, then the one in finish(): never 60 of them.
         assert 2 <= refill_calls <= 4
     store.close()
@@ -1734,7 +1737,7 @@ async def test_c_inserts_captured_rows_with_device_provenance() -> None:
         assert len(captured) == 2
         assert {row.source_label for row in captured} == {"USER"}
         assert {row.source_slot for row in captured} == {1, 2}
-        assert "captured 2, skipped 0 from USER" in pilot.app.last_status
+        assert "captured 2, skipped 0 from USER" in _app(pilot).last_status
         assert screen.chain_live is False
 
 
@@ -1780,7 +1783,7 @@ async def test_capture_honours_the_chosen_policy() -> None:
         await _pick_policy(pilot, 2)  # discard full duplicates only
         assert pilot.app.screen is screen
         assert store.count() == 2
-        assert "captured 1, skipped 1 from USER" in pilot.app.last_status
+        assert "captured 1, skipped 1 from USER" in _app(pilot).last_status
 
 
 async def test_capture_q_stop_reverts_only_its_own_rows() -> None:
@@ -1807,10 +1810,10 @@ async def test_capture_q_stop_reverts_only_its_own_rows() -> None:
         await pilot.press("down")
         await pilot.press("enter")
         await pilot.pause()
-        assert pilot.app.screen is screen
+        assert pilot.app.screen is cast(Screen[Any], screen)
         assert {row.id for row in store.list_records()} == before
         assert screen.chain_live is False
-        assert "reverted 1 row(s)" in pilot.app.last_status
+        assert "reverted 1 row(s)" in _app(pilot).last_status
 
 
 async def test_a_capture_refusal_names_the_capture_not_an_import() -> None:
@@ -1873,8 +1876,8 @@ async def test_capture_cancel_names_the_capture() -> None:
         assert isinstance(pilot.app.screen, ChoiceScreen)
         await pilot.press("escape")
         await pilot.pause()
-        assert pilot.app.screen is screen
-        assert pilot.app.last_status == "capture cancelled"
+        assert pilot.app.screen is cast(Screen[Any], screen)
+        assert _app(pilot).last_status == "capture cancelled"
 
 
 async def test_a_captured_item_may_name_the_bank_it_came_from() -> None:
@@ -2161,7 +2164,7 @@ async def test_d_denial_skips_the_group() -> None:
         assert isinstance(pilot.app.screen, ConfirmScreen)
         await pilot.press("n")
         await pilot.pause()
-        assert pilot.app.screen is screen
+        assert pilot.app.screen is cast(Screen[Any], screen)
         assert store.count() == 3
         assert app.last_status == "cleaned: 0 discarded in 0 groups"
         assert screen.chain_live is False
@@ -2188,7 +2191,7 @@ async def test_d_a_group_whose_discards_are_all_refused_is_not_counted_cleaned(
         assert isinstance(pilot.app.screen, ConfirmScreen)
         await pilot.press("y")
         await pilot.pause()
-        assert pilot.app.screen is screen
+        assert pilot.app.screen is cast(Screen[Any], screen)
         assert store.count() == 3
         assert app.last_status == (
             "cleaned: 0 discarded in 0 groups; discards refused in 1 group(s)"
@@ -2418,7 +2421,7 @@ async def test_e_denial_leaves_the_row_alone() -> None:
         assert isinstance(pilot.app.screen, ConfirmScreen)
         await pilot.press("n")
         await pilot.pause()
-        assert pilot.app.screen is screen
+        assert pilot.app.screen is cast(Screen[Any], screen)
         assert store.count() == 3
         assert app.last_status == ""
 
@@ -2525,7 +2528,7 @@ async def test_i_sends_only_the_current_view_in_id_order() -> None:
         assert [(row.name, row.slot) for row in banks[0].rows] == [
             ("Patch", 2)
         ]
-        assert pilot.app.last_status == "handed 1 row(s) to the sender"
+        assert _app(pilot).last_status == "handed 1 row(s) to the sender"
 
 
 async def test_i_refuses_a_mixed_kind_view() -> None:
@@ -2942,7 +2945,7 @@ async def test_auto_preview_fires_after_the_debounce_on_a_move() -> None:
         assert previewer.calls == []  # the debounce has not elapsed yet
         await pilot.pause(0.6)
         assert previewer.calls == [(b"AB\x04\x05\x06", "patch", False)]
-        assert pilot.app.last_status == "preview: loaded and verified"
+        assert _app(pilot).last_status == "preview: loaded and verified"
 
 
 async def test_auto_preview_does_nothing_when_off() -> None:
@@ -2986,7 +2989,7 @@ async def test_auto_preview_is_skipped_while_gate_is_locked() -> None:
         await pilot.pause()
         screen._fire_auto_preview()
         assert previewer.calls == []
-        assert pilot.app.last_status == "auto-preview on"
+        assert _app(pilot).last_status == "auto-preview on"
 
 
 async def test_refill_cancels_a_pending_auto_preview() -> None:
@@ -3257,7 +3260,7 @@ async def test_erase_sqlite_failure_reports_instead_of_escaping() -> None:
         _set_query_only(store)
         await pilot.press("y")
         await pilot.pause()
-        assert pilot.app.screen is screen
+        assert pilot.app.screen is cast(Screen[Any], screen)
         assert screen.chain_live is False
         assert "readonly" in app.last_status
         assert app.last_status_refused is True
@@ -3283,7 +3286,7 @@ async def test_dedupe_merge_sqlite_failure_reports_instead_of_escaping() -> (
         _set_query_only(store)
         await pilot.press("y")
         await pilot.pause()
-        assert pilot.app.screen is screen
+        assert pilot.app.screen is cast(Screen[Any], screen)
         assert screen.chain_live is False
         assert screen._dedupe_token is None
         assert screen._import_token is None

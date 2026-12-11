@@ -197,13 +197,13 @@ def test_migration_keeps_every_digest_and_the_codec_reproduces_it(
             for column in _LEGACY_COLUMNS:
                 assert new[column] == old[column], (record_id, column)
 
-            row = library.get(record_id)
-            assert row.extra_digest == ""
-            assert row.sound_digest == old["sound_digest"]
-            assert row.full_digest == old["full_digest"]
-            assert sound_digest(row.record, "sound", codec) == row.sound_digest
-            assert full_digest(row.record) == row.full_digest
-            assert extra_digest(row.record, "sound", codec) == ""
+            rec = library.get(record_id)
+            assert rec.extra_digest == ""
+            assert rec.sound_digest == old["sound_digest"]
+            assert rec.full_digest == old["full_digest"]
+            assert sound_digest(rec.record, "sound", codec) == rec.sound_digest
+            assert full_digest(rec.record) == rec.full_digest
+            assert extra_digest(rec.record, "sound", codec) == ""
 
 
 def test_the_fixture_pairs_a_name_only_change_and_a_sound_change(

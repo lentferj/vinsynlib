@@ -23,6 +23,7 @@ order shows up here rather than in a consumer's import dialog.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
@@ -401,7 +402,7 @@ def test_survivor_uses_rating_then_favourite_then_age_then_id(
     library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     times = iter([100.0, 200.0, 300.0, 150.0, 150.0])
-    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    monkeypatch.setattr(time, "time", lambda: next(times))
     ids = [
         library.insert_record(PATCH, kind="patch", rating=1, favourite=True),
         library.insert_record(PATCH, kind="patch", rating=3),
@@ -473,7 +474,7 @@ def test_merge_fills_only_empty_fields_and_keeps_the_record(
     library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     times = iter([200.0, 100.0])
-    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    monkeypatch.setattr(time, "time", lambda: next(times))
     survivor_id = library.insert_record(
         PATCH, kind="patch", rating=2, tags="", note=""
     )
@@ -506,7 +507,7 @@ def test_merge_keeps_populated_fields_and_later_time(
     library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     times = iter([50.0, 500.0])
-    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    monkeypatch.setattr(time, "time", lambda: next(times))
     survivor_id = library.insert_record(
         PATCH,
         kind="patch",
@@ -550,7 +551,7 @@ def test_refused_merge_leaves_the_survivor_untouched(
     library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     times = iter([100.0, 300.0])
-    monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
+    monkeypatch.setattr(time, "time", lambda: next(times))
     survivor_id = library.insert_record(
         PATCH, kind="patch", rating=3, tags="keep-tags"
     )

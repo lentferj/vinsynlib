@@ -308,7 +308,7 @@ def test_the_knobs_pick_exactly_the_flags_emitted(
     reading a question the command never asked.
     """
     parser = argparse.ArgumentParser(prog="tool")
-    add_cli(parser, **knobs)
+    add_cli(parser, **knobs)  # type: ignore[arg-type]
     assert [flag for flag in _FLAGS if _has(parser, flag)] == expected
     args = parser.parse_args([])
     for flag, dest in _FLAGS.items():

@@ -263,7 +263,7 @@ class _Binding:
 
 
 class _App:
-    BINDINGS: ClassVar[list[_Binding]] = [
+    BINDINGS: ClassVar[list[Any]] = [
         _Binding("tab", "switch_pane"),
         _Binding("enter", "select_slot"),
         _Binding("r", "read_names"),

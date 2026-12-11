@@ -18,11 +18,11 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Iterator
 
 import pytest
 
-from vinsynlib import syxdb
 from vinsynlib.syxdb import (
     KindSpec,
     Mask,
@@ -338,14 +338,17 @@ def test_all_four_orders_are_total_and_distinct(
     library: SyxLibrary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     imported = iter([300.0, 100.0, 200.0, 50.0])
-    monkeypatch.setattr(syxdb.time, "time", lambda: next(imported))
+    monkeypatch.setattr(time, "time", lambda: next(imported))
     library.insert_record(PATCH, kind="patch", name="Zed", rating=5)
     library.insert_record(PATCH, kind="patch", name="Alpha", rating=1)
     library.insert_record(PATCH, kind="patch", name="Beta", rating=5)
     library.insert_record(PATCH, kind="patch", name="Beta", rating=5)
 
     def ids(**filters: object) -> list[int]:
-        return [row.id for row in library.list_records(**filters)]
+        return [
+            row.id
+            for row in library.list_records(**filters)  # type: ignore[arg-type]
+        ]
 
     assert ids(order="id") == [1, 2, 3, 4]
     assert ids(order="name") == [2, 3, 4, 1]
@@ -373,7 +376,10 @@ def test_search_is_a_case_insensitive_regex_over_the_name(
     library.insert_record(PATCH, kind="patch", name="Gamma", rating=2)
 
     def ids(**filters: object) -> list[int]:
-        return [row.id for row in library.list_records(**filters)]
+        return [
+            row.id
+            for row in library.list_records(**filters)  # type: ignore[arg-type]
+        ]
 
     assert ids(search="^alp") == [1]
     assert ids(search=r"\d+$") == [1]
@@ -414,7 +420,10 @@ def test_favourites_filter_is_tristate(library: SyxLibrary) -> None:
     library.insert_record(PATCH, kind="patch", favourite=False)
 
     def ids(**filters: object) -> list[int]:
-        return [row.id for row in library.list_records(**filters)]
+        return [
+            row.id
+            for row in library.list_records(**filters)  # type: ignore[arg-type]
+        ]
 
     assert ids() == [1, 2, 3]
     assert ids(favourites=None) == [1, 2, 3]
@@ -427,7 +436,10 @@ def test_rating_equal_and_at_least_combine(library: SyxLibrary) -> None:
         library.insert_record(PATCH, kind="patch", rating=rating)
 
     def ids(**filters: object) -> list[int]:
-        return [row.id for row in library.list_records(**filters)]
+        return [
+            row.id
+            for row in library.list_records(**filters)  # type: ignore[arg-type]
+        ]
 
     assert ids(rating_equal=3) == [2]
     assert ids(rating_at_least=3) == [2, 3]

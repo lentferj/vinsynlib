@@ -69,7 +69,7 @@ def _only_changed(
     library: SyxLibrary, record_id: int, before: SyxRecord, **changes: object
 ) -> None:
     """Assert one setter changed exactly the named fields of a stored row."""
-    assert library.get(record_id) == replace(before, **changes)
+    assert library.get(record_id) == replace(before, **changes)  # type: ignore[arg-type]
 
 
 def _annotated_row(library: SyxLibrary) -> tuple[int, SyxRecord]:
