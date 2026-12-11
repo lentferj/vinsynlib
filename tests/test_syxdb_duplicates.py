@@ -36,6 +36,7 @@ from vinsynlib.syxdb import (
     SyxLibrary,
     SyxMatch,
     sound_digest,
+    tier,
 )
 
 PATCH = b"AB\x01\x02\x07"
@@ -251,6 +252,55 @@ def test_explicit_kind_is_validated(library: SyxLibrary) -> None:
         library.find_matches(PATCH, kind="bogus")
     with pytest.raises(ValueError, match="bytes"):
         library.find_matches(b"ABCDEF", kind="patch")
+
+
+def test_find_matches_with_an_explicit_kind_tiers_equal_width_kinds() -> None:
+    # AmbiguousCodec's ``a`` and ``b`` are both 5 bytes: no width can
+    # tell them apart, but a supplied kind needs no telling.
+    with SyxLibrary(":memory:", codec=AmbiguousCodec()) as store:
+        stored_id = store.insert_record(PATCH, kind="a")
+        matches = store.find_matches(PATCH, kind="a")
+        fx_matches = store.find_matches(b"AB\x09\x02\x07", kind="a")
+    assert [
+        (match.row.id, match.tier, match.names_differ) for match in matches
+    ] == [(stored_id, "full", False)]
+    assert [match.tier for match in fx_matches] == ["fx-only"]
+
+
+def test_find_matches_without_a_kind_still_refuses_ambiguous_width() -> None:
+    with (
+        SyxLibrary(":memory:", codec=AmbiguousCodec()) as store,
+        pytest.raises(ValueError, match="kind"),
+    ):
+        store.insert_record(PATCH, kind="a")
+        store.find_matches(PATCH)
+
+
+def test_duplicate_groups_with_tiers_on_equal_width_kinds() -> None:
+    codec = AmbiguousCodec()
+    with SyxLibrary(":memory:", codec=codec) as store:
+        first = store.insert_record(b"AA\x09\x02\x07", kind="a", rating=1)
+        survivor = store.insert_record(b"BB\x01\x02\x07", kind="a", rating=3)
+
+        groups = store.duplicate_groups()
+        assert len(groups) == 1
+        assert groups[0].kind == "a"
+        pairs = groups[0].with_tiers(codec)
+    assert [(row.id, result) for row, result in pairs] == [
+        (survivor, "full"),
+        (first, "fx-only"),
+    ]
+
+
+def test_tier_without_a_kind_still_refuses_ambiguous_width() -> None:
+    codec = AmbiguousCodec()
+    with pytest.raises(ValueError, match="kind"):
+        tier(PATCH, PATCH, codec)
+    assert tier(PATCH, b"ZZ\x01\x02\x07", codec, kind="a") == "full"
+    assert tier(PATCH, b"AB\x09\x02\x07", codec, kind="a") == "fx-only"
+    # An explicit kind does not license a record of another kind's width.
+    with pytest.raises(ValueError, match="cannot tier different kinds"):
+        tier(PATCH, COMBI, FakeCodec(), kind="patch")
 
 
 def test_matching_without_a_codec_is_refused() -> None:

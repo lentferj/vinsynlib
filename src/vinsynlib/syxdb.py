@@ -455,7 +455,9 @@ def _kind_of(record: bytes, codec: RecordCodec) -> str:
     return matches[0]
 
 
-def tier(a: bytes, b: bytes, codec: RecordCodec) -> str:
+def tier(
+    a: bytes, b: bytes, codec: RecordCodec, kind: str | None = None
+) -> str:
     """The duplicate tier of two records of the same kind.
 
     ``"full"`` when the sound fingerprints match and the FX payloads
@@ -463,11 +465,37 @@ def tier(a: bytes, b: bytes, codec: RecordCodec) -> str:
     matches but the FX does not. A sound mismatch is not a tier at all:
     it means these are two different sounds, so raising is better than
     inventing a third string that no caller handles.
+
+    A caller that already knows the kind passes it as ``kind`` and both
+    records are tiered as that kind, with no width inference -- a codec
+    may declare two kinds of the same width, which width alone cannot
+    resolve but a supplied kind can. Without ``kind`` the kind is
+    inferred from each record's exact width, and records resolving to
+    different kinds are refused. With ``kind`` an unknown kind, or a
+    record whose width is not that kind's declared width, is refused
+    instead of being tiered under a kind it cannot belong to.
     """
-    kind = _kind_of(a, codec)
-    other = _kind_of(b, codec)
-    if kind != other:
-        raise ValueError(f"cannot tier different kinds: {kind} and {other}")
+    if kind is None:
+        resolved = _kind_of(a, codec)
+        other = _kind_of(b, codec)
+        if resolved != other:
+            raise ValueError(
+                f"cannot tier different kinds: {resolved} and {other}"
+            )
+        kind = resolved
+    else:
+        spec = codec.kinds.get(kind)
+        if spec is None:
+            raise ValueError(
+                f"unknown record kind {kind!r}; "
+                f"known kinds: {', '.join(sorted(codec.kinds))}"
+            )
+        for record in (a, b):
+            if len(record) != spec.record_bytes:
+                raise ValueError(
+                    f"cannot tier different kinds: a {kind} record is "
+                    f"{spec.record_bytes} bytes, not {len(record)}"
+                )
     if sound_digest(a, kind, codec) != sound_digest(b, kind, codec):
         raise ValueError("sounds differ; these records are not duplicates")
     return (
@@ -572,13 +600,35 @@ class DuplicateGroup:
         The survivor is a full duplicate of itself by definition; each
         other row is tiered against it exactly as a lookup tiers an
         incoming record. The pairs keep ``others``' id order so two scans
-        of the same library report the same shape.
+        of the same library report the same shape. Tiering passes the
+        group's own ``kind`` rather than re-deriving it from the record
+        widths, which two kinds may share; a member whose stored kind
+        differs from the group's is refused rather than tiered as the
+        group's kind.
         """
+        if self.best.kind != self.kind:
+            raise ValueError(
+                f"cannot tier different kinds: {self.kind} and "
+                f"{self.best.kind}"
+            )
         pairs: list[tuple[SyxRecord, str]] = [(self.best, "full")]
-        pairs.extend(
-            (row, tier(self.best.record, row.record, codec))
-            for row in self.others
-        )
+        for row in self.others:
+            if row.kind != self.kind:
+                raise ValueError(
+                    f"cannot tier different kinds: {self.kind} and "
+                    f"{row.kind}"
+                )
+            pairs.append(
+                (
+                    row,
+                    tier(
+                        self.best.record,
+                        row.record,
+                        codec,
+                        kind=self.kind,
+                    ),
+                )
+            )
         return tuple(pairs)
 
 
@@ -1688,7 +1738,10 @@ class SyxLibrary:
 
         With no ``kind`` the codec resolves it from the record's exact
         width; an ambiguous or unknown width is refused rather than
-        guessed at. The first lookup is by ``(kind, sound_digest)``. Only
+        guessed at. Once resolved -- supplied or inferred -- that kind
+        is also the kind the hits are tiered as, so two kinds sharing a
+        width stay matchable when the caller names one. The first
+        lookup is by ``(kind, sound_digest)``. Only
         when that finds nothing, and the codec declares an extra mask,
         does the looser ``(kind, extra_digest)`` lookup run, and those hits
         are flagged ``"remap"`` rather than tiered: the unit rewrote the
@@ -1734,13 +1787,17 @@ class SyxLibrary:
         matches: list[SyxMatch] = []
         for row in rows:
             stored = _to_record(row)
+            if stored.kind != kind:
+                raise ValueError(
+                    f"cannot tier different kinds: {kind} and {stored.kind}"
+                )
             matches.append(
                 SyxMatch(
                     row=stored,
                     tier=(
                         "remap"
                         if remap_only
-                        else tier(data, stored.record, codec)
+                        else tier(data, stored.record, codec, kind=kind)
                     ),
                     names_differ=name != stored.name,
                 )
