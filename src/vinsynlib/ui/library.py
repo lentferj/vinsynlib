@@ -69,32 +69,29 @@ from .modals import ChoiceScreen, RatingFilter, RatingFilterScreen
 from .prompt import PromptScreen
 from .protocol import AppProtocol
 
-try:
-    from textual.markup import escape as markup_escape
-except ImportError:
 
-    def markup_escape(text: str) -> str:
-        """Escape stored text for textual versions without ``markup``.
+def markup_escape(text: str) -> str:
+    """Escape stored text for the markup parser, on every Textual version.
 
-        ``textual>=0.80`` is supported, but 0.80 has no
-        ``textual.markup`` module, so the import above may fail there.
-        This mirrors the Rich/Textual escape the installed versions use
-        -- backslashes preceding a bracket are doubled, as is a lone
-        trailing backslash -- while escaping every ``[`` rather than
-        only tag-shaped ones, so a stored name can never start markup
-        on either parser. Backslashes elsewhere are left alone:
-        doubling the ones in a path would render it doubled, because
-        neither parser consumes ``\\`` away from a bracket.
-        """
+    ``textual>=0.80`` is supported, but 0.80 has no ``textual.markup``
+    module, so the escape is implemented here instead of imported. It
+    mirrors the Rich/Textual escape the newer versions use -- backslashes
+    preceding a bracket are doubled, as is a lone trailing backslash --
+    while escaping every ``[`` rather than only tag-shaped ones, so a
+    stored name can never start markup on either parser. Backslashes
+    elsewhere are left alone: doubling the ones in a path would render
+    it doubled, because neither parser consumes ``\\`` away from a
+    bracket.
+    """
 
-        def escape_bracket(match: re.Match[str]) -> str:
-            backslashes = match.group(1)
-            return f"{backslashes}{backslashes}\\["
+    def escape_bracket(match: re.Match[str]) -> str:
+        backslashes = match.group(1)
+        return f"{backslashes}{backslashes}\\["
 
-        escaped = re.sub(r"(\\*)(\[)", escape_bracket, text)
-        if escaped.endswith("\\") and not escaped.endswith("\\\\"):
-            return escaped + "\\"
-        return escaped
+    escaped = re.sub(r"(\\*)(\[)", escape_bracket, text)
+    if escaped.endswith("\\") and not escaped.endswith("\\\\"):
+        return escaped + "\\"
+    return escaped
 
 
 __all__ = [
@@ -1520,9 +1517,7 @@ class LibraryScreen(ModalScreen[None]):
             try:
                 preview = dry_run_import(self._library, rows, policy)
             except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
-                self._say(
-                    f"{noun} stopped: {_literal(exc)}", refused=True
-                )
+                self._say(f"{noun} stopped: {_literal(exc)}", refused=True)
                 return
             self._say(
                 f"imported {preview.would_insert}, "

@@ -276,24 +276,14 @@ def test_revert_skips_recycled_id_replacement(library: SyxLibrary) -> None:
     rid1 = library.insert_record(b"NEW1", kind="patch")
     rec1 = library.get(rid1)
     run.record_insert(rec1.id, rec1.full_digest)
-    # Remove the row outside the run.
+    # Remove the row outside the run. As it is the only (and therefore
+    # maximum) rowid, SQLite reuses it for the next insert: that
+    # replacement is the row revert must not mistake for the run's own.
     library.discard(rid1)
-    # Insert a different row; in practice id reuse can happen for rowid tables
-    # when the max was deleted. Force by inserting into the same id slot is not
-    # directly possible via API, but try normal insert and if it reuses id, test holds.
     rid2 = library.insert_record(b"KEEP", kind="patch")
-    # If ids differ, the scenario can't be forced via normal API in all cases,
-    # but the identity check still protects: record had (rid1, digest1),
-    # current row at rid1 is gone (KeyError) so skip — which is also safe.
-    # The important regression is covered by identity-mismatch test above.
-    if rid2 == rid1:
-        assert run.revert(library) == 0
-        assert library.get(rid2).record == b"KEEP"
-    else:
-        # Cannot reproduce same-id reuse via public API reliably; the
-        # identity-mismatch test covers the core protection.
-        assert run.revert(library) == 0
-        assert {r.record for r in library.list_records()} == {b"KEEP"}
+    assert rid2 == rid1
+    assert run.revert(library) == 0
+    assert library.get(rid2).record == b"KEEP"
 
 
 def test_run_keeps_the_decisions_it_reported() -> None:

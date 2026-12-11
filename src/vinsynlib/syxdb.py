@@ -626,8 +626,7 @@ class DuplicateGroup:
         for row in self.others:
             if row.kind != self.kind:
                 raise ValueError(
-                    f"cannot tier different kinds: {self.kind} and "
-                    f"{row.kind}"
+                    f"cannot tier different kinds: {self.kind} and {row.kind}"
                 )
             pairs.append(
                 (
