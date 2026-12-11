@@ -767,41 +767,52 @@ class ImportRun:
     """The bookkeeping of one import or capture chain.
 
     Stopping mid-chain offers to keep or revert what the run has already
-    written. Only ids recorded here are ever deleted, so a row the run
-    found already in the library cannot be lost by that offer. ``skipped``
-    and ``asked`` hold the decisions the caller reported, for the run's
-    closing summary.
+    written. Only rows recorded here (by id and identity) are ever
+    deleted, so a row the run found already in the library cannot be lost
+    by that offer. ``skipped`` and ``asked`` hold the decisions the caller
+    reported, for the run's closing summary.
     """
 
     def __init__(self) -> None:
-        self.inserted_ids: list[int] = []
+        self.inserted_ids: list[tuple[int, str]] = []
         self.skipped: list[Skip] = []
         self.asked: list[Ask] = []
 
-    def record_insert(self, record_id: int) -> None:
-        """Remember a row this run wrote, for a later keep-or-revert."""
-        self.inserted_ids.append(record_id)
+    def record_insert(self, record_id: int, full_digest: str) -> None:
+        """Remember a row this run wrote, for a later keep-or-revert.
+
+        ``full_digest`` is the row's identity at insert time; revert only
+        deletes the row if that identity still matches.
+        """
+        self.inserted_ids.append((record_id, full_digest))
 
     def revert(self, store: SyxLibrary) -> int:
         """Delete this run's rows only, and say how many were removed.
 
         A row already gone -- deleted outside this run -- is skipped rather
         than treated as a failed revert: the wanted end state already
-        holds. Anything else propagates, so a half-finished revert is
-        never reported as a clean one. Each id is dropped from the ledger
-        only once its row has been dealt with, so a failure mid-revert
-        keeps exactly the unprocessed ids -- a second call retries those
-        and is a no-op once every one has been dealt with.
+        holds. A row whose identity no longer matches (e.g. replaced by
+        another row reusing the id) is also skipped so the replacement is
+        not deleted. Anything else propagates, so a half-finished revert
+        is never reported as a clean one. Each entry is dropped from the
+        ledger only once its row has been dealt with, so a failure
+        mid-revert keeps exactly the unprocessed entries -- a second call
+        retries those and is a no-op once every one has been dealt with.
         """
         reverted = 0
-        for record_id in list(self.inserted_ids):
+        for entry in list(self.inserted_ids):
+            record_id, full_digest = entry
             try:
-                store.discard(record_id)
+                row = store.get(record_id)
             except KeyError:
-                self.inserted_ids.remove(record_id)
+                self.inserted_ids.remove(entry)
                 continue
+            if row.full_digest != full_digest:
+                self.inserted_ids.remove(entry)
+                continue
+            store.discard(record_id)
             reverted += 1
-            self.inserted_ids.remove(record_id)
+            self.inserted_ids.remove(entry)
         return reverted
 
 

@@ -212,8 +212,9 @@ def test_revert_removes_only_the_rows_this_run_inserted(
         library.insert_record(b"NEW2", kind="patch"),
     ]
     for record_id in during:
-        run.record_insert(record_id)
-    assert run.inserted_ids == during
+        rec = library.get(record_id)
+        run.record_insert(rec.id, rec.full_digest)
+    assert [rid for rid, _ in run.inserted_ids] == during
 
     assert run.revert(library) == 2
     assert [row.id for row in library.list_records()] == before
@@ -232,7 +233,9 @@ def test_revert_of_an_empty_run_removes_nothing(library: SyxLibrary) -> None:
 
 def test_revert_is_idempotent(library: SyxLibrary) -> None:
     run = ImportRun()
-    run.record_insert(library.insert_record(b"NEW1", kind="patch"))
+    rid = library.insert_record(b"NEW1", kind="patch")
+    rec = library.get(rid)
+    run.record_insert(rec.id, rec.full_digest)
 
     assert run.revert(library) == 1
     assert run.inserted_ids == []
@@ -245,12 +248,52 @@ def test_revert_tolerates_a_row_deleted_outside_the_run(
     run = ImportRun()
     first = library.insert_record(b"NEW1", kind="patch")
     second = library.insert_record(b"NEW2", kind="patch")
-    run.record_insert(first)
-    run.record_insert(second)
+    rec1 = library.get(first)
+    rec2 = library.get(second)
+    run.record_insert(rec1.id, rec1.full_digest)
+    run.record_insert(rec2.id, rec2.full_digest)
     library.discard(first)
 
     assert run.revert(library) == 1
     assert library.list_records() == []
+
+
+def test_revert_skips_row_with_changed_identity(library: SyxLibrary) -> None:
+    run = ImportRun()
+    rid = library.insert_record(b"NEW1", kind="patch")
+    rec = library.get(rid)
+    run.record_insert(rec.id, rec.full_digest)
+    # edit the row bytes so identity (full_digest) changes
+    library.set_record(rid, b"ZZ\x02X", kind="patch")
+    assert run.revert(library) == 0
+    # row still there with edited bytes
+    assert library.get(rid).record == b"ZZ\x02X"
+
+
+def test_revert_skips_recycled_id_replacement(library: SyxLibrary) -> None:
+    """If another row reuses the same id, revert must not delete it."""
+    run = ImportRun()
+    rid1 = library.insert_record(b"NEW1", kind="patch")
+    rec1 = library.get(rid1)
+    run.record_insert(rec1.id, rec1.full_digest)
+    # Remove the row outside the run.
+    library.discard(rid1)
+    # Insert a different row; in practice id reuse can happen for rowid tables
+    # when the max was deleted. Force by inserting into the same id slot is not
+    # directly possible via API, but try normal insert and if it reuses id, test holds.
+    rid2 = library.insert_record(b"KEEP", kind="patch")
+    # If ids differ, the scenario can't be forced via normal API in all cases,
+    # but the identity check still protects: record had (rid1, digest1),
+    # current row at rid1 is gone (KeyError) so skip — which is also safe.
+    # The important regression is covered by identity-mismatch test above.
+    if rid2 == rid1:
+        assert run.revert(library) == 0
+        assert library.get(rid2).record == b"KEEP"
+    else:
+        # Cannot reproduce same-id reuse via public API reliably; the
+        # identity-mismatch test covers the core protection.
+        assert run.revert(library) == 0
+        assert {r.record for r in library.list_records()} == {b"KEEP"}
 
 
 def test_run_keeps_the_decisions_it_reported() -> None:

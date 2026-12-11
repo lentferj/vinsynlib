@@ -3271,9 +3271,11 @@ def test_import_run_revert_keeps_unprocessed_ids_on_sqlite_failure(
     second = store.insert_record(
         b"CD\x01\x02\x03\x00", kind="patch", name="Second"
     )
+    first_row = store.get(1)
+    second_row = store.get(second)
     run = ImportRun()
-    run.record_insert(1)
-    run.record_insert(second)
+    run.record_insert(first_row.id, first_row.full_digest)
+    run.record_insert(second_row.id, second_row.full_digest)
     original = store.discard
 
     def fail_second(record_id: int, **kwargs: Any) -> None:
@@ -3287,5 +3289,5 @@ def test_import_run_revert_keeps_unprocessed_ids_on_sqlite_failure(
     # The row dealt with before the failure is off the ledger; the
     # unprocessed id stays, so a retry can revert exactly what remains
     # and the caller can report how many landed before the failure.
-    assert run.inserted_ids == [second]
+    assert run.inserted_ids == [(second_row.id, second_row.full_digest)]
     assert store.count() == 1

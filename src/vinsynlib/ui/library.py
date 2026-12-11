@@ -1611,7 +1611,8 @@ class LibraryScreen(ModalScreen[None]):
             ) as exc:
                 error_stop(index, row, exc)
                 return False
-            run.record_insert(record_id)
+            inserted = self._library.get(record_id)
+            run.record_insert(inserted.id, inserted.full_digest)
             insert_count += 1
             # One refill per row would rebuild the whole table once per
             # insert. The first row shows progress at once; after that a
