@@ -42,6 +42,7 @@ from vinsynlib.ui.library import (
     dry_run_import,
 )
 from vinsynlib.ui.modals import ChoiceScreen, RatingFilter, ReportScreen
+from vinsynlib.ui.prompt import PromptScreen
 
 
 class CallbackApp(BrowserApp):
@@ -393,6 +394,33 @@ async def test_t_edits_tags_through_prompt_screen() -> None:
         assert screen.query_one("#library-table", DataTable).cursor_row == 0
         detail = str(screen.query_one("#library-detail", Static).render())
         assert "tags cool, bright" in detail
+        assert "tags updated" in app.last_status
+
+
+async def test_real_browser_app_pushes_prompt_and_runs_tags_callback() -> None:
+    """The shipped BrowserApp carries the dismissal callback itself.
+
+    Regression: ``LibraryScreen`` calls ``push_screen(screen, callback)``
+    positionally, so a ``BrowserApp`` whose ``push_screen`` accepted no
+    callback raised ``TypeError`` on ``t``. ``CallbackApp`` hid that by
+    overriding ``push_screen``; this test uses the real ``BrowserApp``.
+    """
+    store = _store()
+    screen = LibraryScreen(store, favorites=favorites)
+    async with BrowserApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(BrowserApp, pilot.app)
+        await pilot.press("t")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, PromptScreen)
+        field = pilot.app.screen.query_one(Input)
+        assert field.value == "warm"
+        field.value = "cool, bright"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert screen in pilot.app.screen_stack
+        assert store.get(1).tags == "cool, bright"
         assert "tags updated" in app.last_status
 
 

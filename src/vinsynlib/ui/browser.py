@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from textual.app import App, ComposeResult
@@ -57,9 +58,14 @@ class BrowserApp(App[None]):
         print(progress)
 
     def push_screen(  # type: ignore[override]
-        self, screen: object, *, wait_for_dismiss: bool = False
+        self,
+        screen: object,
+        callback: Callable[..., Any] | None = None,
+        *,
+        wait_for_dismiss: bool = False,
     ) -> Any:
         return super().push_screen(  # type: ignore[call-overload]
             screen,
+            callback,
             wait_for_dismiss=wait_for_dismiss,
         )

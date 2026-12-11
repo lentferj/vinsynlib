@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from collections.abc import Callable
+from typing import Any, Protocol, runtime_checkable
 
 __all__ = ["AppProtocol"]
 
@@ -21,5 +22,9 @@ class AppProtocol(Protocol):
     def notify_progress(self, label: str, done: int, total: int) -> None: ...
 
     def push_screen(
-        self, screen: object, *, wait_for_dismiss: bool = False
-    ) -> None: ...
+        self,
+        screen: object,
+        callback: Callable[..., Any] | None = None,
+        *,
+        wait_for_dismiss: bool = False,
+    ) -> Any: ...
