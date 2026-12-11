@@ -2253,8 +2253,7 @@ async def test_d_an_untierable_group_is_refused_not_presented() -> None:
         assert app.last_status == (
             "cleaned: 0 discarded in 0 groups; "
             "tiering failed in 1 group(s): "
-            "row 1 'Best': cannot resolve a kind for a 6-byte record "
-            "(0 kinds match)"
+            "row 1 'Best': unknown record kind 'patch'; known kinds: none"
         )
         assert screen.chain_live is False
 
@@ -2307,7 +2306,7 @@ async def test_d_an_untierable_group_is_skipped_walk_carries_on() -> None:
         # is presented as usual: the walk carried on past the refusal.
         assert "tiering failed" in app.last_status
         assert "row 1 'Best'" in app.last_status
-        assert "cannot resolve a kind" in app.last_status
+        assert "unknown record kind 'patch'" in app.last_status
         assert app.last_status_refused is True
         modal = cast(ConfirmScreen, pilot.app.screen)
         prompt = str(modal.query_one("#confirm-prompt").render())
@@ -2320,8 +2319,7 @@ async def test_d_an_untierable_group_is_skipped_walk_carries_on() -> None:
         assert app.last_status == (
             "cleaned: 1 discarded in 1 groups; "
             "tiering failed in 1 group(s): "
-            "row 1 'Best': cannot resolve a kind for a 5-byte record "
-            "(0 kinds match)"
+            "row 1 'Best': unknown record kind 'patch'; known kinds: program"
         )
         assert screen.chain_live is False
 

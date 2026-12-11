@@ -497,9 +497,9 @@ def tier(
     else:
         spec = codec.kinds.get(kind)
         if spec is None:
+            known = ", ".join(sorted(codec.kinds)) or "none"
             raise ValueError(
-                f"unknown record kind {kind!r}; "
-                f"known kinds: {', '.join(sorted(codec.kinds))}"
+                f"unknown record kind {kind!r}; known kinds: {known}"
             )
         for record in (a, b):
             if len(record) != spec.record_bytes:
