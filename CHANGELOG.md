@@ -16,7 +16,7 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
-## Unreleased
+## [0.6.0] — 2026-12-11
 
 nanosyned, ensqsqed and x5ded each shipped a copy of the same SQLite patch
 library. The copies agreed on everything that is not the instrument -- the
