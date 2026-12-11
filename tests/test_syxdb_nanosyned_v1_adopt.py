@@ -365,3 +365,123 @@ def test_a_v1_file_that_already_has_the_extra_column_is_a_shared_file(
             assert row.sound_digest == sound
             assert row.full_digest == full
             assert row.extra_digest == ""
+
+
+def test_codecless_then_codec_repairs(tmp_path: Path) -> None:
+    """A codec-less migration followed by a codec open repairs the digests."""
+    path = tmp_path / "repair.db"
+    _build_v1_store(path)
+    before = _stale_digests(path)
+
+    with SyxLibrary(str(path)):
+        pass
+
+    codec = RealCodec()
+    with SyxLibrary(str(path), codec=codec) as library:
+        assert _version_of(path) == SCHEMA_VERSION
+        for record_id, (kind, record, _name) in enumerate(_ROWS, start=1):
+            row = library.get(record_id)
+            assert row.sound_digest == sound_digest(record, kind, codec)
+            assert row.sound_digest != before[record_id][0]
+            assert row.full_digest == full_digest(record)
+        matches = library.find_matches(_INIT_COPY)
+        assert [match.row.id for match in matches] == [1, 2]
+
+    with _raw(path) as con:
+        marker = con.execute(
+            "SELECT COUNT(*) FROM library_meta "
+            "WHERE key = 'digest_repair_pending'"
+        ).fetchone()[0]
+        assert marker == 0
+
+
+def test_codecless_reopen_pending(tmp_path: Path) -> None:
+    """A second codec-less open leaves the pending marker and stale keys."""
+    path = tmp_path / "pending.db"
+    _build_v1_store(path)
+    before = _stale_digests(path)
+
+    with SyxLibrary(str(path)):
+        pass
+    with SyxLibrary(str(path)):
+        pass
+
+    after = _stale_digests(path)
+    assert after == before
+
+    with _raw(path) as con:
+        marker = con.execute(
+            "SELECT COUNT(*) FROM library_meta "
+            "WHERE key = 'digest_repair_pending'"
+        ).fetchone()[0]
+        assert marker == 1
+
+
+def test_codec_migration_no_marker(tmp_path: Path) -> None:
+    """A migration performed with a codec carries no pending marker."""
+    path = tmp_path / "clean.db"
+    _build_v1_store(path)
+
+    codec = RealCodec()
+    with SyxLibrary(str(path), codec=codec):
+        pass
+
+    with _raw(path) as con:
+        marker = con.execute(
+            "SELECT COUNT(*) FROM library_meta "
+            "WHERE key = 'digest_repair_pending'"
+        ).fetchone()[0]
+        assert marker == 0
+
+    with _raw(path) as con:
+        before = [
+            str(row["sound_digest"])
+            for row in con.execute(
+                "SELECT sound_digest FROM records ORDER BY id"
+            )
+        ]
+
+    with SyxLibrary(str(path), codec=codec):
+        pass
+
+    with _raw(path) as con:
+        after = [
+            str(row["sound_digest"])
+            for row in con.execute(
+                "SELECT sound_digest FROM records ORDER BY id"
+            )
+        ]
+    assert after == before
+
+
+def test_pending_unknown_kind_refused(tmp_path: Path) -> None:
+    """A pending file opened with a codec lacking a row's kind refuses."""
+    path = tmp_path / "unknown-pending.db"
+    _build_v1_store(path)
+
+    with SyxLibrary(str(path)):
+        pass
+
+    with _raw(path) as con:
+        con.execute("UPDATE records SET kind = 'bank' WHERE id = 2")
+        con.commit()
+
+    with _raw(path) as con:
+        before_digests = [
+            str(row["sound_digest"])
+            for row in con.execute(
+                "SELECT sound_digest FROM records ORDER BY id"
+            )
+        ]
+
+    with pytest.raises(RuntimeError, match="'bank'"):
+        SyxLibrary(str(path), codec=RealCodec())
+
+    with _raw(path) as con:
+        after_digests = [
+            str(row["sound_digest"])
+            for row in con.execute(
+                "SELECT sound_digest FROM records ORDER BY id"
+            )
+        ]
+    assert after_digests == before_digests

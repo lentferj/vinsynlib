@@ -215,6 +215,16 @@ _CREATE_KIND_EXTRA = (
     "ON records (kind, extra_digest)"
 )
 
+#: Small metadata table for migration state that cannot live in a column
+#: of ``records``: whether a v1 migration performed without a codec still
+#: owes a digest repair. Created with ``IF NOT EXISTS`` so older files
+#: that predate it survive, and written in the same transaction as the
+#: migration that sets it.
+_CREATE_LIBRARY_META = (
+    "CREATE TABLE IF NOT EXISTS library_meta ("
+    "key TEXT PRIMARY KEY, value TEXT)"
+)
+
 #: The table and its indexes, in one script for a fresh file.
 _SCHEMA = (
     _CREATE_RECORDS
@@ -229,6 +239,7 @@ _SCHEMA = (
             "CREATE INDEX IF NOT EXISTS records_rating "
             "ON records (rating DESC)",
             "CREATE INDEX IF NOT EXISTS records_active ON records (active)",
+            _CREATE_LIBRARY_META,
         )
     )
     + ";"
@@ -1302,6 +1313,7 @@ class SyxLibrary:
             # This build's own file: repair anything missing and go.
             self._db.script(_SCHEMA)
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._repair_pending_digests()
             self._db.commit()
             return
         if current > SCHEMA_VERSION:
@@ -1478,6 +1490,7 @@ class SyxLibrary:
                 "ADD COLUMN extra_digest TEXT NOT NULL DEFAULT ''"
             )
             self._db.execute(_CREATE_KIND_EXTRA)
+            self._db.execute(_CREATE_LIBRARY_META)
             if codec is not None:
                 for record_id, kind, record in rows:
                     self._db.execute(
@@ -1490,7 +1503,62 @@ class SyxLibrary:
                             record_id,
                         ),
                     )
+            else:
+                self._db.execute(
+                    "INSERT INTO library_meta (key, value) VALUES (?, ?)",
+                    ("digest_repair_pending", "1"),
+                )
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _repair_pending_digests(self) -> None:
+        """Recompute digests when a codec-less migration left them pending.
+
+        Runs only when ``library_meta`` says the repair is still owed and a
+        codec is in hand. Validates every kind before writing, so an
+        unknown kind refuses the file without touching it, and clears the
+        marker once the repair lands. A codec-less open leaves the marker
+        in place.
+        """
+        if self.codec is None:
+            return
+        pending_key = "digest_repair_pending"
+        row = self._db.execute(
+            "SELECT 1 FROM library_meta WHERE key = ?", (pending_key,)
+        ).fetchone()
+        if row is None:
+            return
+        codec = self.codec
+        repair_rows = [
+            (int(r["id"]), str(r["kind"]), bytes(r["record"]))
+            for r in self._db.execute(
+                "SELECT id, kind, record FROM records ORDER BY id"
+            )
+        ]
+        for record_id, kind, _record in repair_rows:
+            if kind not in codec.kinds:
+                raise RuntimeError(
+                    f"{self.path} holds record {record_id} of kind "
+                    f"{kind!r}, which this codec does not declare "
+                    f"(known kinds: "
+                    f"{', '.join(sorted(codec.kinds))}). "
+                    "Refusing to repair its digests rather than recompute "
+                    "them with a mask that does not describe it."
+                )
+        with self._db.transaction():
+            for record_id, kind, record in repair_rows:
+                self._db.execute(
+                    "UPDATE records SET sound_digest = ?, "
+                    "extra_digest = ?, full_digest = ? WHERE id = ?",
+                    (
+                        sound_digest(record, kind, codec),
+                        extra_digest(record, kind, codec),
+                        full_digest(record),
+                        record_id,
+                    ),
+                )
+            self._db.execute(
+                "DELETE FROM library_meta WHERE key = ?", (pending_key,)
+            )
 
     # --- lifecycle -----------------------------------------------------------
 
