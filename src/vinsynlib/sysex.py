@@ -337,12 +337,56 @@ def _form_signatures(data: bytes) -> list[int]:
         pos = index + 4
 
 
+def _complete_spans(
+    found: list[tuple[int, int, str]],
+) -> list[tuple[int, int]]:
+    """The spans of finished frames from a scan's spans and verdicts."""
+    return [
+        (start, end)
+        for start, end, verdict in found
+        if verdict != UNTERMINATED_FRAME
+    ]
+
+
+def _frame_spans(data: bytes) -> list[tuple[int, int]]:
+    """The spans of complete ``F0``…``F7`` frames in the buffer.
+
+    A ``FORM`` signature inside one of these spans is payload that happens
+    to spell ASCII, never container structure. The listed scan's
+    resynchronizing discipline finds them: a complete frame is complete
+    under either discipline, and a dangling header it drops is not a span.
+    """
+    found, _ = _scan(data, drop_dangling=True)
+    return _complete_spans(found)
+
+
+def _outside_spans(index: int, spans: list[tuple[int, int]]) -> bool:
+    """Whether an offset falls between spans rather than inside one."""
+    return not any(start <= index < end for start, end in spans)
+
+
+def _structural_forms(data: bytes) -> list[int]:
+    """``FORM`` signatures that are container structure, not frame payload."""
+    spans = _frame_spans(data)
+    return [
+        index
+        for index in _form_signatures(data)
+        if _outside_spans(index, spans)
+    ]
+
+
 def _banked_forms(data: bytes, signatures: list[int]) -> list[int]:
-    """The signatures heading a banked ``FORM``: type word ``BANK``."""
+    """The signatures heading a banked ``FORM``: type word ``BANK``.
+
+    A signature inside a complete frame is payload, never a bank boundary,
+    even when that payload spells ``FORM...BANK``.
+    """
+    spans = _frame_spans(data)
     return [
         index
         for index in signatures
-        if index + _FORM_HEADER <= len(data)
+        if _outside_spans(index, spans)
+        and index + _FORM_HEADER <= len(data)
         and data[index + 8 : index + _FORM_HEADER] == b"BANK"
     ]
 
@@ -469,16 +513,8 @@ def _read_listed(data: bytes, signatures: list[int]) -> SqsFile:
     precedes every boundary, so it stays in ``stream`` alone.
     """
     found, dropped = _scan(data, drop_dangling=True)
-    spans = [
-        (start, end)
-        for start, end, verdict in found
-        if verdict != UNTERMINATED_FRAME
-    ]
-    boundaries = [
-        pos
-        for pos in signatures
-        if not any(start <= pos < end for start, end in spans)
-    ]
+    spans = _complete_spans(found)
+    boundaries = [pos for pos in signatures if _outside_spans(pos, spans)]
     banks: list[bytearray] = [bytearray() for _ in boundaries]
     pieces: list[bytes] = []
     for start, end in spans:
@@ -524,7 +560,8 @@ def read_sqs_bytes(data: bytes) -> SqsFile:
     a ``LIST``-stamped file too short to hold the type word the dialect
     decision reads -- eight to eleven bytes -- is too short to be
     anything and is refused the same way, with its size named. The
-    dialect is then detected from the ``FORM`` records themselves and
+    dialect is then detected from the ``FORM`` records outside complete
+    frames -- a signature inside one is payload, not structure -- and
     each dialect is read by its own writer's rules (see the module
     docstring): the banked dialect walks the sizes it can trust and refuses
     a chunk that overruns its bound; the listed dialect scans past the
@@ -533,7 +570,7 @@ def read_sqs_bytes(data: bytes) -> SqsFile:
     :class:`SqsFile`; :class:`SqsUnsupported` is raised only by the banked
     dialect's MidiQuest-native refusal.
 
-    A ``LIST`` with no ``FORM`` signature at all is decided by its type
+    A ``LIST`` with no structural ``FORM`` signature is decided by its type
     word, the only byte that distinguishes the two writers' empty
     containers: the banked writer stamps ``SQS `` and calls a FORM-less
     ``LIST`` broken, the listed writer stamps a blank type word and reads
@@ -552,7 +589,7 @@ def read_sqs_bytes(data: bytes) -> SqsFile:
             "be a container"
         )
 
-    signatures = _form_signatures(data)
+    signatures = _structural_forms(data)
     if any(
         index + _FORM_HEADER <= len(data)
         and data[index + 8 : index + _FORM_HEADER] == b"BANK"

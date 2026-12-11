@@ -147,6 +147,17 @@ def test_a_form_signature_inside_a_frame_does_not_split() -> None:
     assert sqs.banks == [embedded, other]
 
 
+def test_a_form_bank_signature_inside_a_frame_does_not_mean_banked() -> None:
+    # The payload spells FORMANT BANK. A signature inside a complete frame
+    # is payload, never container structure, so detection stays listed and
+    # the frame survives as its FORM's bank instead of being lost.
+    embedded = b"\xf0\x42\x01FORMANT BANK\xf7"
+    sqs = sysex.read_sqs_bytes(_container(embedded))
+    assert sqs.dialect == sysex.DIALECT_LISTED
+    assert sqs.stream == embedded
+    assert sqs.banks == [embedded]
+
+
 def test_a_form_signature_in_a_dropped_attempt_is_still_a_boundary() -> None:
     # A dropped attempt is not a frame span, so a signature inside it is
     # not protected: it becomes a boundary, and the message after the
@@ -271,6 +282,28 @@ def test_an_empty_banked_body_is_an_empty_bank_not_a_native_body() -> None:
     assert sqs.banks == [b""]
     assert sqs.native_bodies == 0
     assert sqs.dialect == sysex.DIALECT_BANKED
+
+
+def test_a_banked_body_whose_frame_spells_form_bank_parses() -> None:
+    # The frame inside the BODY spells FORMANT BANK: it is payload, not a
+    # second bank boundary, so the file parses and keeps its one bank.
+    embedded = b"\xf0\x42\x01FORMANT BANK\xf7"
+    sqs = sysex.read_sqs_bytes(_banked(embedded))
+    assert sqs.dialect == sysex.DIALECT_BANKED
+    assert sqs.stream == embedded
+    assert sqs.banks == [embedded]
+
+
+def test_a_real_banked_form_wins_over_a_frame_spelling_form() -> None:
+    # A genuine FORM ... BANK record still detects as banked when a frame
+    # elsewhere in the buffer also contains FORM -- and the phantom
+    # signature must not become a boundary that cuts the real bank short.
+    embedded = b"\xf0\x42\x01FORMANT BANK\xf7"
+    program = _program(0)
+    sqs = sysex.read_sqs_bytes(_banked_forms((embedded,), (program,)))
+    assert sqs.dialect == sysex.DIALECT_BANKED
+    assert sqs.stream == embedded + program
+    assert sqs.banks == [embedded, program]
 
 
 def test_a_banked_chunk_that_overruns_its_bound_is_refused() -> None:
