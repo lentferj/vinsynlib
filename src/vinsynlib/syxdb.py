@@ -777,17 +777,20 @@ class ImportRun:
         A row already gone -- deleted outside this run -- is skipped rather
         than treated as a failed revert: the wanted end state already
         holds. Anything else propagates, so a half-finished revert is
-        never reported as a clean one. The recorded ids are cleared once
-        every one has been dealt with, making a second call a no-op.
+        never reported as a clean one. Each id is dropped from the ledger
+        only once its row has been dealt with, so a failure mid-revert
+        keeps exactly the unprocessed ids -- a second call retries those
+        and is a no-op once every one has been dealt with.
         """
         reverted = 0
-        for record_id in self.inserted_ids:
+        for record_id in list(self.inserted_ids):
             try:
                 store.discard(record_id)
             except KeyError:
+                self.inserted_ids.remove(record_id)
                 continue
             reverted += 1
-        self.inserted_ids.clear()
+            self.inserted_ids.remove(record_id)
         return reverted
 
 

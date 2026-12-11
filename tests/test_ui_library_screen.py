@@ -3139,3 +3139,155 @@ async def test_the_public_surface_delegates_one_way_to_the_privates(
             "the private's own line"
         )
         assert isinstance(screen._rows, list)
+
+
+# --- sqlite failures in callbacks are results, not crashes ------------------
+#
+# A locked or read-only database makes every write raise
+# ``sqlite3.OperationalError``. Inside a Textual dismiss callback that
+# exception escapes the screen and can take the app down (or leave a
+# chain live), so each callback below must catch it, render it refused
+# through the status line, and leave the screen usable.
+
+
+def _set_query_only(store: SyxLibrary, on: bool = True) -> None:
+    """Switch the in-memory store read-only (or back), reads unaffected."""
+    store._db.execute(f"PRAGMA query_only={'ON' if on else 'OFF'}")
+
+
+async def test_stop_revert_sqlite_failure_reports_and_releases_chain() -> None:
+    store = _import_store()
+    screen = LibraryScreen(store, import_source=lambda: [FULL, FULL, FRESH])
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _pick_policy(pilot, 0)
+        await pilot.press("y")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        # The keep-or-revert choice is up; now the store turns read-only,
+        # so the revert the user picks next must fail as a result.
+        _set_query_only(store)
+        await pilot.press("down")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert screen.chain_live is False
+        assert screen._import_token is None
+        assert "revert failed" in app.last_status
+        assert "readonly" in app.last_status
+        assert "reverted 0 row(s) of 1" in app.last_status
+        assert app.last_status_refused is True
+        # The inserted row is still there: nothing was reverted, and the
+        # failure did not pretend otherwise.
+        assert store.count() == 2
+        _set_query_only(store, on=False)
+        # The screen is still responsive after the refused revert.
+        await pilot.press("v")
+        await pilot.pause()
+        assert app.last_status == "view: favourites only"
+
+
+async def test_tags_sqlite_failure_reports_instead_of_escaping() -> None:
+    store = _store()
+    screen = LibraryScreen(store, favorites=favorites)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("t")
+        await pilot.pause()
+        field = pilot.app.screen.query_one(Input)
+        field.value = "cool, bright"
+        _set_query_only(store)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert screen.chain_live is False
+        assert "readonly" in app.last_status
+        assert app.last_status_refused is True
+        assert store.get(1).tags == "warm"  # unchanged: the write refused
+        _set_query_only(store, on=False)
+
+
+async def test_erase_sqlite_failure_reports_instead_of_escaping() -> None:
+    store = _store()
+    screen = LibraryScreen(store, favorites=favorites)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("E")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        _set_query_only(store)
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert screen.chain_live is False
+        assert "readonly" in app.last_status
+        assert app.last_status_refused is True
+        assert store.count() == 3
+        _set_query_only(store, on=False)
+
+
+async def test_dedupe_merge_sqlite_failure_reports_instead_of_escaping(
+) -> None:
+    store = _dedupe_store()
+    screen = LibraryScreen(store)
+    async with CallbackApp().run_test() as pilot:
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        app = cast(CallbackApp, pilot.app)
+        await pilot.press("D")
+        await pilot.pause()
+        await pilot.press("D")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, ConfirmScreen)
+        assert screen.chain_live is True
+        _set_query_only(store)
+        await pilot.press("y")
+        await pilot.pause()
+        assert pilot.app.screen is screen
+        assert screen.chain_live is False
+        assert screen._dedupe_token is None
+        assert screen._import_token is None
+        # Every merge discard refused, so the group is named refused in
+        # the closing line rather than counted as cleaned.
+        assert app.last_status == (
+            "cleaned: 0 discarded in 0 groups; "
+            "discards refused in 1 group(s)"
+        )
+        assert store.count() == 3
+        _set_query_only(store, on=False)
+
+
+def test_import_run_revert_keeps_unprocessed_ids_on_sqlite_failure(
+    monkeypatch: Any,
+) -> None:
+    store = _import_store()
+    second = store.insert_record(
+        b"CD\x01\x02\x03\x00", kind="patch", name="Second"
+    )
+    run = ImportRun()
+    run.record_insert(1)
+    run.record_insert(second)
+    original = store.discard
+
+    def fail_second(record_id: int, **kwargs: Any) -> None:
+        if record_id == second:
+            raise sqlite3.OperationalError("database is locked")
+        original(record_id, **kwargs)
+
+    monkeypatch.setattr(store, "discard", fail_second)
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        run.revert(store)
+    # The row dealt with before the failure is off the ledger; the
+    # unprocessed id stays, so a retry can revert exactly what remains
+    # and the caller can report how many landed before the failure.
+    assert run.inserted_ids == [second]
+    assert store.count() == 1

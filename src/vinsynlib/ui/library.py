@@ -1147,7 +1147,7 @@ class LibraryScreen(ModalScreen[None]):
             return
         try:
             state = self._library.toggle_favourite(record.id)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, ValueError, sqlite3.Error) as exc:
             self._say(_literal(exc), refused=True)
             return
         name = _literal(self._display.get(record.id, record.name))
@@ -1173,7 +1173,7 @@ class LibraryScreen(ModalScreen[None]):
                 return
             try:
                 self._library.set_rating(record.id, value)
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, sqlite3.Error) as exc:
                 self._say(_literal(exc), refused=True)
                 return
             self._refill_keeping_place()
@@ -1199,7 +1199,7 @@ class LibraryScreen(ModalScreen[None]):
                 return
             try:
                 self._library.set_tags(record.id, text)
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, sqlite3.Error) as exc:
                 self._say(_literal(exc), refused=True)
                 return
             self._refill_keeping_place()
@@ -1224,7 +1224,7 @@ class LibraryScreen(ModalScreen[None]):
                 return
             try:
                 self._library.set_note(record.id, text)
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, sqlite3.Error) as exc:
                 self._say(_literal(exc), refused=True)
                 return
             self._refill_keeping_place()
@@ -1517,7 +1517,13 @@ class LibraryScreen(ModalScreen[None]):
         keeps the import ledger's third count and lets a capture omit it.
         """
         if not apply:
-            preview = dry_run_import(self._library, rows, policy)
+            try:
+                preview = dry_run_import(self._library, rows, policy)
+            except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                self._say(
+                    f"{noun} stopped: {_literal(exc)}", refused=True
+                )
+                return
             self._say(
                 f"imported {preview.would_insert}, "
                 f"skipped {len(preview.skipped)}, "
@@ -1554,10 +1560,13 @@ class LibraryScreen(ModalScreen[None]):
                     f"reverted {reverted}" if reverted else f"kept {count}"
                 )
                 status = f"stopped: {status} ({result} row(s))"
-            self._refill_keeping_place()
-            self._say(status)
+            # Release before the refill/report below: whichever of them a
+            # failing store refuses next, the chain must not stay live
+            # with its token held and the screen stuck behind it.
             self._chain_live = False
             self._import_token = None
+            self._refill_keeping_place()
+            self._say(status)
 
         def error_stop(index: int, row: SourceRow, exc: Exception) -> None:
             """Close the chain on a store refusal, naming row and error.
@@ -1633,7 +1642,25 @@ class LibraryScreen(ModalScreen[None]):
                     finish(stopped=True)
                 else:
                     inserted = len(run.inserted_ids)
-                    reverted = run.revert(self._library)
+                    try:
+                        reverted = run.revert(self._library)
+                    except sqlite3.Error as exc:
+                        # A locked/read-only store must not escape this
+                        # dismiss callback and leave the chain live.
+                        # ``revert`` drops each id only once its row is
+                        # gone, so the ids it still holds are exactly the
+                        # unprocessed remainder (kept for a retry), and
+                        # the difference is what landed before failure.
+                        reverted = inserted - len(run.inserted_ids)
+                        finish(
+                            stopped=True, inserted=inserted, reverted=reverted
+                        )
+                        self._say(
+                            f"revert failed: {_literal(exc)} "
+                            f"(reverted {reverted} row(s) of {inserted})",
+                            refused=True,
+                        )
+                        return
                     finish(stopped=True, inserted=inserted, reverted=reverted)
 
             self.app.push_screen(
@@ -1820,7 +1847,7 @@ class LibraryScreen(ModalScreen[None]):
             return
         try:
             groups = self._library.duplicate_groups()
-        except (KeyError, ValueError) as exc:
+        except (KeyError, ValueError, sqlite3.Error) as exc:
             self._say(_literal(exc), refused=True)
             return
         if not self._dedupe_report:
@@ -1905,7 +1932,7 @@ class LibraryScreen(ModalScreen[None]):
                 return None
             try:
                 return list(group.with_tiers(codec))
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, sqlite3.Error) as exc:
                 skip_untiered(group.best, _literal(exc))
                 return None
 
@@ -1921,7 +1948,7 @@ class LibraryScreen(ModalScreen[None]):
             for row, _tier in pairs[1:]:
                 try:
                     self._library.discard(row.id, merge_into=best.id)
-                except (KeyError, ValueError):
+                except (KeyError, ValueError, sqlite3.Error):
                     continue
                 discarded += 1
                 merged += 1
@@ -1989,7 +2016,7 @@ class LibraryScreen(ModalScreen[None]):
                 return
             try:
                 self._library.discard(record.id)
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, sqlite3.Error) as exc:
                 self._say(_literal(exc), refused=True)
                 return
             self._refill_keeping_place()
