@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import importlib
 import sqlite3
+import sys
 from typing import Any, ClassVar, cast
 
 import pytest
@@ -13,6 +15,7 @@ from textual.app import App
 from textual.binding import Binding
 from textual.widgets import DataTable, Input, Static
 
+import vinsynlib.ui.library as library_module
 from vinsynlib import config, favorites
 from vinsynlib.syxdb import (
     TIER_TEXT,
@@ -39,6 +42,7 @@ from vinsynlib.ui.library import (
     SourceBank,
     SourceRow,
     _coerce_library,
+    _literal,
     dry_run_import,
 )
 from vinsynlib.ui.modals import ChoiceScreen, RatingFilter, ReportScreen
@@ -139,6 +143,44 @@ def test_coerce_library_refuses_junk() -> None:
 def test_coerce_library_refuses_none_with_the_remedy() -> None:
     with pytest.raises(ValueError, match="pass a store or a path"):
         _coerce_library(None)
+
+
+# --- markup escaping --------------------------------------------------------
+
+
+def test_literal_escapes_stored_markup() -> None:
+    assert _literal("[red]hi[/red]") == r"\[red]hi\[/red]"
+    assert _literal("plain") == "plain"
+
+
+def test_library_imports_without_textual_markup() -> None:
+    # textual 0.80 (the declared minimum) has no textual.markup module,
+    # so the library must import and still escape with it absent. The
+    # reload runs under a blocked module, then the real one is restored
+    # and the module reloaded again for the tests that follow.
+    original = sys.modules.get("textual.markup")
+    had_markup = "textual.markup" in sys.modules
+    sys.modules["textual.markup"] = None
+    try:
+        reloaded = importlib.reload(library_module)
+        assert reloaded._literal("[red]hi[/red]") == r"\[red]hi\[/red]"
+        assert reloaded._literal("[RED]hi") == r"\[RED]hi"
+        assert reloaded._literal("[") == r"\["
+        # A backslash away from a bracket is not markup and stays single,
+        # so a stored path renders as itself rather than doubled.
+        assert reloaded._literal(r"C:\Users\test.syx") == (
+            r"C:\Users\test.syx"
+        )
+        # One before a bracket is doubled, as the upstream escape does,
+        # so the parser still renders the backslash itself.
+        assert reloaded._literal(r"\[red]") == r"\\\[red]"
+        assert reloaded._literal("a\\") == "a\\\\"
+    finally:
+        if had_markup:
+            sys.modules["textual.markup"] = original
+        else:
+            sys.modules.pop("textual.markup", None)
+        importlib.reload(library_module)
 
 
 # --- the table --------------------------------------------------------------

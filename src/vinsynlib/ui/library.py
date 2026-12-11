@@ -49,7 +49,6 @@ from typing import Any, ClassVar, Protocol, cast, runtime_checkable
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
-from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Static
 
@@ -69,6 +68,34 @@ from .confirm import ConfirmScreen
 from .modals import ChoiceScreen, RatingFilter, RatingFilterScreen
 from .prompt import PromptScreen
 from .protocol import AppProtocol
+
+try:
+    from textual.markup import escape as markup_escape
+except ImportError:
+
+    def markup_escape(text: str) -> str:
+        """Escape stored text for textual versions without ``markup``.
+
+        ``textual>=0.80`` is supported, but 0.80 has no
+        ``textual.markup`` module, so the import above may fail there.
+        This mirrors the Rich/Textual escape the installed versions use
+        -- backslashes preceding a bracket are doubled, as is a lone
+        trailing backslash -- while escaping every ``[`` rather than
+        only tag-shaped ones, so a stored name can never start markup
+        on either parser. Backslashes elsewhere are left alone:
+        doubling the ones in a path would render it doubled, because
+        neither parser consumes ``\\`` away from a bracket.
+        """
+
+        def escape_bracket(match: re.Match[str]) -> str:
+            backslashes = match.group(1)
+            return f"{backslashes}{backslashes}\\["
+
+        escaped = re.sub(r"(\\*)(\[)", escape_bracket, text)
+        if escaped.endswith("\\") and not escaped.endswith("\\\\"):
+            return escaped + "\\"
+        return escaped
+
 
 __all__ = [
     "KEY_HINTS",
