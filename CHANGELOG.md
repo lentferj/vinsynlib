@@ -16,6 +16,25 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
+## [0.6.1] — 2026-12-13
+
+Two additive seams, so a browser can report what an import or capture
+decided row by row without copying the walk.
+
+- **A drop names the row it dropped (`syxdb.py`).** `Skip` gains an
+  optional `row` field for the incoming record a policy dropped --
+  loosely typed, because the record's type belongs to the browser
+  walking, and `None` when `apply_policy` decided without one, so
+  existing constructions are unchanged. The live walk and the dry run
+  fill it, including a discard at the per-hit prompt.
+
+- **A finished run is reportable (`ui/library.py`).**
+  `LibraryScreen.report_import_run()` is called once per import or
+  capture, after the closing sentence, with the run's ledger, verb,
+  inserted count, stop flag and provenance tail. The default is a
+  no-op; an override that raises is reported on the status line rather
+  than taking the browser down.
+
 ## [0.6.0] — 2026-12-11
 
 nanosyned, ensqsqed and x5ded each shipped a copy of the same SQLite patch
