@@ -424,7 +424,12 @@ def dry_run_import(
                     ]
             decision = apply_policy(matches, policy)
             if isinstance(decision, Skip):
-                result.skipped.append(decision)
+                # The decision carries the stored row that matched; the
+                # incoming row is added here, where the walk has it, so a
+                # report can name what would have been dropped.
+                result.skipped.append(
+                    Skip(decision.match, decision.reason, row=row)
+                )
             elif isinstance(decision, Ask):
                 result.asked.append(decision)
             else:
@@ -1691,7 +1696,9 @@ class LibraryScreen(ModalScreen[None]):
                         error_stop(index, row, exc)
                         return
                     if isinstance(decision, Skip):
-                        run.skipped.append(decision)
+                        run.skipped.append(
+                            Skip(decision.match, decision.reason, row=row)
+                        )
                         index += 1
                         continue
                     if isinstance(decision, Ask):
@@ -1736,7 +1743,11 @@ class LibraryScreen(ModalScreen[None]):
                             walk(at, which + 1, pending)
                             return
                         run.skipped.append(
-                            Skip(hit_match, "discarded at prompt")
+                            Skip(
+                                hit_match,
+                                "discarded at prompt",
+                                row=rows[at],
+                            )
                         )
                         walk(at + 1)
 
