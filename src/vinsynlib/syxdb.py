@@ -693,10 +693,19 @@ class Skip:
     ``match`` is the row that decided it, so a closing summary can name
     that row; ``reason`` is the sentence the user would otherwise have
     been shown.
+
+    ``row`` is the *incoming* record the decision dropped, when the caller
+    has it -- a walk does, :func:`apply_policy` alone does not. It is
+    loosely typed on purpose: this module is device-agnostic and the row's
+    type belongs to whichever browser is walking, so a consumer that wants
+    the name and slot reads them from it and nobody here imports a UI
+    class. It defaults to ``None`` so a decision made without one still
+    builds the same object.
     """
 
     match: SyxMatch
     reason: str
+    row: Any | None = None
 
 
 @dataclass(frozen=True)
