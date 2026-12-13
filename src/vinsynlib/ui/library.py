@@ -882,6 +882,33 @@ class LibraryScreen(ModalScreen[None]):
         self._refill_keeping_place()
         self.query_one("#library-table", DataTable).focus()
 
+    def report_import_run(
+        self,
+        run: ImportRun,
+        *,
+        verb: str,
+        inserted: int,
+        stopped: bool,
+        tail: str,
+    ) -> None:
+        """Say what a finished import or capture did, beyond its status line.
+
+        Called once per run, after the closing sentence is on the status
+        line, with the run's own ledger: ``run.skipped`` holds one
+        :class:`~vinsynlib.syxdb.Skip` per dropped row -- each carrying the
+        incoming row when the walk had one -- and ``run.asked`` one
+        :class:`~vinsynlib.syxdb.Ask` per duplicate that raised a question.
+        ``verb`` is the run's own word ("imported", "captured"), ``tail``
+        the provenance it closes with.
+
+        The default does nothing: the closing sentence is the whole of what
+        this screen promises. A consumer that wants the individual
+        decisions -- which program was skipped, and why -- overrides this
+        instead of copying the walk, so the one policy engine and the one
+        insert chain stay in one place. An override that raises is reported
+        on the status line and does not interrupt the run.
+        """
+
     # --- data -------------------------------------------------------------
 
     def _visible_records(self) -> list[Any]:
@@ -1567,6 +1594,17 @@ class LibraryScreen(ModalScreen[None]):
             self._import_token = None
             self._refill_keeping_place()
             self._say(status)
+            # The closing sentence is all this screen promises; a consumer
+            # that wants the individual decisions overrides the hook. A
+            # report that raises must not take the browser down with it.
+            try:
+                self.report_import_run(
+                    run, verb=verb, inserted=count, stopped=stopped, tail=tail
+                )
+            except Exception as exc:
+                self._say(
+                    f"{noun} report failed: {_literal(exc)}", refused=True
+                )
 
         def error_stop(index: int, row: SourceRow, exc: Exception) -> None:
             """Close the chain on a store refusal, naming row and error.
