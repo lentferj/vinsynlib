@@ -33,6 +33,14 @@ four siblings without one (rxved, p2ked, emorphed, kwsed), is deferred
 follow-up work -- one consumer at a time, as §3 does for the version-gate
 check. No consumer is touched on this branch.
 
+## Status, 0.7.0
+
+Release A of the shared feature set has landed with no consumers; adoption
+follows one project at a time in the order tg500ed, kwsed, emorphed, rxved,
+each raising its floor to `vinsynlib>=0.7.0` in the adopting commit.
+Release B (0.8.0, the `LibraryScreen` extension API, hidden/kind/detail/help
+in the library window, the dedupe screen) starts after those adoptions.
+
 ---
 
 # 1. Code review, 2026-10-09

@@ -70,14 +70,18 @@ import contextlib
 import hashlib
 import os
 import re
+import shutil
 import sqlite3
+import sys
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, cast
+from pathlib import Path
+from typing import Any, Protocol, cast, runtime_checkable
 
 from . import favorites
 
@@ -88,15 +92,19 @@ __all__ = [
     "TIER_TEXT",
     "Ask",
     "Bound",
+    "ClearReport",
     "Decision",
     "DuplicateGroup",
     "DuplicatePolicy",
+    "HiddenSounds",
     "ImportRun",
     "Insert",
     "KindSpec",
+    "LibraryClearError",
     "Mask",
     "RecordCodec",
     "SelectionFilter",
+    "Sidecar",
     "Skip",
     "SyxLibrary",
     "SyxMatch",
@@ -104,6 +112,7 @@ __all__ = [
     "add_cli",
     "apply_policy",
     "bind",
+    "clear_library",
     "default_path",
     "extra_digest",
     "full_digest",
@@ -258,6 +267,21 @@ _ORDERS = {
 }
 
 
+def _active_clause(*, inactive: bool, hidden_only: bool) -> str:
+    """The ``active`` predicate for a row listing, or ``""`` for both.
+
+    ``hidden_only`` wins over ``inactive``: asking for hidden rows alone
+    means ``active = 0`` even when ``inactive`` is also true. Otherwise
+    an inactive-inclusive listing filters nothing and a default listing
+    keeps only active rows.
+    """
+    if hidden_only:
+        return "active = 0"
+    if not inactive:
+        return "active = 1"
+    return ""
+
+
 @dataclass(frozen=True)
 class KindSpec:
     """One record shape a codec can name and fingerprint.
@@ -332,9 +356,20 @@ class RecordCodec(ABC):
     with the record overrides the ``_for`` spellings alone. ``fx_bytes``
     defaults to ``None`` because two of the three siblings have no FX
     tier, as ``extra_mask`` does for those with no remap one.
+
+    A codec can also name the digest scheme its masks implement:
+    ``digest_scheme`` is the scheme's name -- ``""`` means the codec
+    implements none, so nothing is stamped into ``library_meta`` and
+    no re-index is owed -- and ``digest_scheme_key`` is the
+    ``library_meta`` key that scheme is stamped under.
     """
 
     kinds: dict[str, KindSpec]
+    #: The name of the digest scheme the codec's masks implement; ""
+    #: means "no scheme, never stamp or re-index".
+    digest_scheme: str = ""
+    #: The ``library_meta`` key the scheme is stamped under.
+    digest_scheme_key: str = "digest_scheme"
 
     @abstractmethod
     def name(self, record: bytes, kind: str) -> str:
@@ -640,6 +675,71 @@ class DuplicateGroup:
                 )
             )
         return tuple(pairs)
+
+
+class HiddenSounds:
+    """Hidden rows indexed by kind and sound digest, for a restore lookup.
+
+    The codec is passed in rather than taken from a store, so the index is
+    a plain value built from rows: each row is filed under its kind and
+    the sound digest the codec computes for it. A row the codec cannot
+    describe -- an undeclared kind, the wrong width or a digest that
+    refuses the record -- is skipped silently rather than breaking the
+    index for every other row. Each bucket keeps id order, and
+    :meth:`find` returns a fresh list so callers cannot disturb it.
+    """
+
+    def __init__(
+        self, rows: Sequence[SyxRecord], *, codec: RecordCodec
+    ) -> None:
+        self._codec = codec
+        buckets: dict[tuple[str, str], list[SyxRecord]] = {}
+        for row in rows:
+            spec = codec.kinds.get(row.kind)
+            if spec is None:
+                continue
+            if len(row.record) != spec.record_bytes:
+                continue
+            try:
+                digest = sound_digest(row.record, row.kind, codec)
+            except ValueError:
+                continue
+            buckets.setdefault((row.kind, digest), []).append(row)
+        self._buckets = {
+            key: sorted(bucket, key=lambda row: row.id)
+            for key, bucket in buckets.items()
+        }
+
+    def __len__(self) -> int:
+        """How many rows are indexed, skipped rows not counted."""
+        return sum(len(bucket) for bucket in self._buckets.values())
+
+    def find(
+        self, record: bytes | Sequence[int], kind: str
+    ) -> list[SyxRecord]:
+        """The indexed hidden rows of ``kind`` with this sound, in id order.
+
+        The lookup applies the same kind and width refusals as
+        :meth:`SyxLibrary.insert_record`; a record the codec does not
+        declare or one of the wrong width raises :class:`ValueError`
+        rather than looking under a guessed kind. The returned list is
+        new each call and empty when no hidden row matches.
+        """
+        codec = self._codec
+        spec = codec.kinds.get(kind)
+        if spec is None:
+            raise ValueError(
+                f"unknown record kind {kind!r}; "
+                f"known kinds: {', '.join(sorted(codec.kinds))}"
+            )
+        data = bytes(record)
+        if len(data) != spec.record_bytes:
+            raise ValueError(
+                f"a {kind} record is {spec.record_bytes} bytes, "
+                f"not {len(data)}"
+            )
+        digest = sound_digest(data, kind, codec)
+        return list(self._buckets.get((kind, digest), []))
 
 
 def _survivor_key(row: SyxRecord) -> tuple[int, bool, float, int]:
@@ -1260,6 +1360,7 @@ class SyxLibrary:
         try:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._migrate()
+            self._ensure_digest_scheme()
         except BaseException:
             self._db.close()
             raise
@@ -1579,6 +1680,50 @@ class SyxLibrary:
                 "DELETE FROM library_meta WHERE key = ?", (pending_key,)
             )
 
+    def _ensure_digest_scheme(self) -> None:
+        """Stamp the codec's digest scheme, re-indexing when it changes.
+
+        A codec names the scheme its masks implement
+        (:attr:`RecordCodec.digest_scheme`) and the
+        ``library_meta`` key that scheme is stamped under
+        (:attr:`RecordCodec.digest_scheme_key`). When the stored
+        scheme already equals the codec's, nothing is owed. Otherwise
+        the scheme is stamped under the codec's key, and the rows
+        are re-indexed first when the library holds any -- a scheme
+        change can move every digest, so every row's three digests
+        are recomputed with this codec before the new scheme is
+        recorded.
+
+        A file migrated from nanosyned's v3 has no
+        ``library_meta`` table, so the table's create statement runs
+        first; it is ``IF NOT EXISTS`` and is a no-op on files that
+        already have it.
+        """
+        codec = self.codec
+        if codec is None or not codec.digest_scheme:
+            return
+        # A migrated file may predate the metadata table.
+        self._db.execute(_CREATE_LIBRARY_META)
+        row = self._db.execute(
+            "SELECT value FROM library_meta WHERE key = ?",
+            (codec.digest_scheme_key,),
+        ).fetchone()
+        if row is not None and str(row[0]) == codec.digest_scheme:
+            return
+        with self._db.transaction():
+            probe = self._db.execute(
+                "SELECT 1 FROM records LIMIT 1"
+            ).fetchone()
+            if probe is not None:
+                # The scheme changed, so the stored digests may no
+                # longer be what this codec computes.
+                self.reindex()
+            self._db.execute(
+                "INSERT OR REPLACE INTO library_meta (key, value) "
+                "VALUES (?, ?)",
+                (codec.digest_scheme_key, codec.digest_scheme),
+            )
+
     # --- lifecycle -----------------------------------------------------------
 
     def close(self) -> None:
@@ -1844,6 +1989,62 @@ class SyxLibrary:
                 f"no library record with id {record_id} to {role}"
             ) from exc
 
+    def reindex(self) -> int:
+        """Recompute every row's digests with the store's codec.
+
+        The three digest columns of every row -- hidden ones too --
+        are rewritten from the row's own bytes through the module's
+        :func:`sound_digest`, :func:`extra_digest` and
+        :func:`full_digest`, with the store's codec. Nothing else
+        changes: the name, ``name_key``, annotations, ``active``
+        and ``imported_at`` are not re-derived, so this is a digest
+        re-index and not a rewrite -- it never calls
+        :meth:`set_record`.
+
+        A row whose kind the codec does not declare is refused
+        before any row is written, and the refusal names the record
+        id and the kind. Without a codec the usual codec refusal is
+        raised. The updates run in one transaction, and the return
+        is how many rows were visited.
+        """
+        codec = self._require_codec("re-indexing records")
+        with self._db.transaction():
+            rows = [
+                (int(row["id"]), str(row["kind"]), bytes(row["record"]))
+                for row in self._db.execute(
+                    "SELECT id, kind, record FROM records ORDER BY id"
+                )
+            ]
+            for record_id, kind, _record in rows:
+                if kind not in codec.kinds:
+                    raise ValueError(
+                        f"record {record_id} has kind {kind!r}, "
+                        "which this codec does not declare"
+                    )
+            for record_id, kind, record in rows:
+                self._db.execute(
+                    "UPDATE records SET sound_digest = ?, "
+                    "extra_digest = ?, full_digest = ? WHERE id = ?",
+                    (
+                        sound_digest(record, kind, codec),
+                        extra_digest(record, kind, codec),
+                        full_digest(record),
+                        record_id,
+                    ),
+                )
+        return len(rows)
+
+    def clear_records(self) -> int:
+        """Delete every record row and report how many were deleted.
+
+        Active and hidden rows are both deleted. The schema, its
+        indexes and ``library_meta`` are untouched, so the store's
+        own bookkeeping for the caller survives the clear.
+        """
+        with self._db.transaction():
+            result = self._db.execute("DELETE FROM records")
+        return int(result.rowcount)
+
     # --- reading -------------------------------------------------------------
 
     def get(self, record_id: int) -> SyxRecord:
@@ -1940,6 +2141,7 @@ class SyxLibrary:
         rating_at_least: int | None = None,
         order: str = "id",
         inactive: bool = False,
+        hidden_only: bool = False,
     ) -> list[SyxRecord]:
         """Rows matching every given filter, in the requested order.
 
@@ -1959,7 +2161,9 @@ class SyxLibrary:
         ``favourites`` is the three-way filter: ``None`` for all rows,
         ``True`` for favourites and ``False`` for non-favourites. Soft-hidden
         rows are left out unless ``inactive`` asks for them, but are always
-        reachable by :meth:`get`.
+        reachable by :meth:`get`. ``hidden_only`` asks for the soft-hidden
+        rows alone, whatever ``inactive`` says, and every other filter
+        still applies to them.
         """
         if order not in _ORDERS:
             raise ValueError(
@@ -1971,8 +2175,11 @@ class SyxLibrary:
         if kind is not None:
             where.append("kind = ?")
             parameters.append(kind)
-        if not inactive:
-            where.append("active = 1")
+        active_clause = _active_clause(
+            inactive=inactive, hidden_only=hidden_only
+        )
+        if active_clause:
+            where.append(active_clause)
         if favourites is True:
             where.append("favourite = 1")
         elif favourites is False:
@@ -2169,6 +2376,53 @@ class SyxLibrary:
                 (1 if active else 0, record_id),
             )
 
+    def hide(self, record_id: int) -> bool:
+        """Hide one row and report whether it was active before.
+
+        A missing id is a :class:`KeyError`, as :meth:`set_active` raises;
+        an already-hidden row changes nothing and returns ``False``. Only
+        the ``active`` column changes, so the id and annotations stay.
+        """
+        with self._db.transaction():
+            row = self.get(record_id)
+            if not row.active:
+                return False
+            self.set_active(record_id, False)
+        return True
+
+    def restore(self, record_id: int) -> bool:
+        """Show one hidden row and report whether it was hidden before.
+
+        The inverse of :meth:`hide`: a missing id is a :class:`KeyError`,
+        an already-active row changes nothing and returns ``False``, and
+        only the ``active`` column changes.
+        """
+        with self._db.transaction():
+            row = self.get(record_id)
+            if row.active:
+                return False
+            self.set_active(record_id, True)
+        return True
+
+    def list_hidden(self, *, kind: str | None = None) -> list[SyxRecord]:
+        """The hidden rows of ``kind`` (or all), in id order."""
+        return self.list_records(kind=kind, hidden_only=True, order="id")
+
+    def hidden_sounds(
+        self,
+        *,
+        kind: str | None = None,
+        codec: RecordCodec | None = None,
+    ) -> HiddenSounds:
+        """The hidden rows indexed by sound, using ``codec`` or the store's.
+
+        With neither a supplied codec nor one on the store, the usual
+        codec refusal is raised rather than guessing how to fingerprint.
+        """
+        if codec is None:
+            codec = self._require_codec("indexing hidden sounds")
+        return HiddenSounds(self.list_hidden(kind=kind), codec=codec)
+
     # --- rendering -----------------------------------------------------------
 
     def display_names(self, rows: Sequence[SyxRecord]) -> dict[int, str]:
@@ -2194,6 +2448,351 @@ class SyxLibrary:
                 else:
                     names[row.id] = f"{row.name} #{rank}"
         return names
+
+    # --- files ---------------------------------------------------------------
+
+    def backup_to(
+        self,
+        destination: str | os.PathLike[str],
+        *,
+        companions: Sequence[str | os.PathLike[str]] = (),
+        force: bool = False,
+    ) -> list[tuple[Path, Path]]:
+        """Copy the store, its WAL journals and named companions.
+
+        SQLite's online backup API makes a consistent standalone database
+        snapshot, including committed WAL data. Named companions and their
+        journals are copied separately. The database copy is checked with
+        ``PRAGMA integrity_check`` before the backup is reported.
+        """
+        if self.path == ":memory:":
+            return []
+        target = Path(destination)
+        if target.exists() and not target.is_dir():
+            raise ValueError(f"{target} is not a directory")
+        if target.is_dir() and any(target.iterdir()) and not force:
+            raise ValueError(
+                f"{target} is not empty; pass force=True to overwrite"
+            )
+        target.mkdir(parents=True, exist_ok=True)
+        db_copy = target / Path(self.path).name
+        if db_copy.resolve() == Path(self.path).resolve():
+            raise ValueError("backup destination is the live database")
+        if any(
+            Path(f"{db_copy}{suffix}").exists() for suffix in ("-wal", "-shm")
+        ):
+            raise ValueError("backup destination has existing SQLite journals")
+        with tempfile.NamedTemporaryFile(dir=target, delete=False) as temp:
+            temp_path = Path(temp.name)
+        try:
+            source_db = _open_readonly(Path(self.path))
+            try:
+                copy_db = sqlite3.connect(temp_path)
+                try:
+                    source_db.backup(copy_db)
+                finally:
+                    copy_db.close()
+            finally:
+                source_db.close()
+            os.replace(temp_path, db_copy)
+        finally:
+            temp_path.unlink(missing_ok=True)
+        copied: list[tuple[Path, Path]] = [(Path(self.path), db_copy)]
+        for base in map(Path, companions):
+            for source in (
+                base,
+                Path(f"{base}-wal"),
+                Path(f"{base}-shm"),
+            ):
+                if source.is_file():
+                    copy = target / source.name
+                    shutil.copy2(source, copy)
+                    copied.append((source, copy))
+        _verify_copy(target / Path(self.path).name)
+        return copied
+
+
+def _verify_copy(path: Path) -> None:
+    """Open a copied database read-only and require a clean integrity check."""
+    uri = f"{path.expanduser().resolve().as_uri()}?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+        try:
+            rows = connection.execute("PRAGMA integrity_check").fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"integrity check failed for {path}: {exc}"
+        ) from exc
+    if len(rows) != 1 or str(rows[0][0]) != "ok":
+        raise RuntimeError(f"integrity check failed for {path}: {rows!r}")
+
+
+# --- clearing-----------------------------------------------------------------
+
+
+class LibraryClearError(RuntimeError):
+    """The library could not be cleared safely; nothing was changed."""
+
+
+@runtime_checkable
+class Sidecar(Protocol):
+    """A companion store that is backed up and cleared with its library.
+
+    A sidecar knows the file it lives in (``path``), can report the
+    counts of the live store (``stats`` with no argument) or of a
+    copy at ``path`` (``stats`` with one), and can delete its
+    contents (``clear``), reporting what it removed.
+    """
+
+    @property
+    def path(self) -> Path:
+        """The sidecar's file."""
+
+    def stats(self, path: Path | None = None) -> Mapping[str, int]:
+        """The live counts, or those of a copy at ``path``."""
+
+    def clear(self) -> Mapping[str, int]:
+        """Delete the sidecar's contents and report what was removed."""
+
+
+@dataclass(frozen=True)
+class ClearReport:
+    """What a clear removed, and where its backup went.
+
+    ``backup_dir`` is ``None`` for an in-memory library, which has
+    no persistent file to back up. ``records`` is how many record
+    rows the clear removed. ``sidecars`` holds one counts dict per
+    supplied sidecar, in order. ``library_path`` is the live
+    library's path.
+    """
+
+    backup_dir: Path | None
+    records: int
+    sidecars: tuple[dict[str, int], ...]
+    library_path: str
+
+
+def _clear_lock_path(library_path: str) -> Path:
+    """The advisory-lock file beside a persistent library."""
+    return Path(f"{library_path}.clear.lock")
+
+
+@contextlib.contextmanager
+def _hold_clear_lock(path: Path) -> Iterator[None]:
+    """Hold the exclusive clear lock on ``path`` for the block.
+
+    The lock is a file beside the library, taken with the stdlib's
+    platform lock: ``fcntl.flock`` on POSIX, ``msvcrt.locking`` on
+    Windows. The lock file itself stays on disk; only the lock is
+    released, in ``finally``, so a refused or failed clear leaves
+    the lock file behind and the next clear can take it.
+    """
+    try:
+        handle = open(path, "a+")  # noqa: SIM115
+    except OSError as exc:
+        raise LibraryClearError(
+            f"cannot open the clear lock {path}: {exc}"
+        ) from exc
+    try:
+        try:
+            if sys.platform == "win32":
+                import msvcrt  # noqa: PLC0415
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl  # noqa: PLC0415
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise LibraryClearError(
+                f"library is locked by another clear ({path}): {exc}"
+            ) from exc
+        yield
+    finally:
+        try:
+            if sys.platform == "win32":
+                import msvcrt  # noqa: PLC0415
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl  # noqa: PLC0415
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        handle.close()
+
+
+def _clear_destination(backup_dir: str | os.PathLike[str]) -> Path:
+    """Check the backup destination, or raise before anything changes.
+
+    The destination must be absent or an empty directory: a used
+    directory would mix this clear's backup with an earlier one.
+    """
+    destination = Path(backup_dir)
+    if destination.exists() and not destination.is_dir():
+        raise LibraryClearError(
+            f"backup destination {destination} is not a directory"
+        )
+    if destination.is_dir() and any(destination.iterdir()):
+        raise LibraryClearError(
+            f"backup destination {destination} is not empty"
+        )
+    return destination
+
+
+def _backup_library(
+    library: SyxLibrary, destination: Path, sidecars: Sequence[Sidecar]
+) -> None:
+    """Copy the library and its sidecars into the empty destination."""
+    companions = [sidecar.path for sidecar in sidecars]
+    try:
+        library.backup_to(destination, companions=companions)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        raise LibraryClearError(
+            f"failed to back up the library to {destination}: {exc}"
+        ) from exc
+
+
+def _open_readonly(path: Path) -> sqlite3.Connection:
+    """Open ``path`` read-only, so a verification cannot write to it."""
+    uri = f"{path.expanduser().resolve().as_uri()}?mode=ro"
+    return sqlite3.connect(uri, uri=True)
+
+
+def _copy_record_count(copy: Path) -> int:
+    """Count the records table of the copy, which is opened read-only."""
+    connection = _open_readonly(copy)
+    try:
+        row = connection.execute("SELECT COUNT(*) FROM records").fetchone()
+        if row is None:
+            raise sqlite3.DatabaseError(f"no record count in {copy}")
+        return int(row[0])
+    finally:
+        connection.close()
+
+
+def _verify_library_copy(
+    destination: Path, library: SyxLibrary, live: int
+) -> None:
+    """The copy must hold exactly the live record count.
+
+    The copy is opened read-only for the count, so counting it
+    cannot repair or modify it; the count is the check, because the
+    copy was already integrity-checked when it was written.
+    """
+    copy = destination / Path(library.path).name
+    try:
+        copied = _copy_record_count(copy)
+    except sqlite3.Error as exc:
+        raise LibraryClearError(
+            f"cannot read records from {copy}: {exc}"
+        ) from exc
+    if copied != live:
+        raise LibraryClearError(
+            f"backup holds {copied} records, the live library holds {live}"
+        )
+
+
+def _verify_sidecar_copies(
+    destination: Path,
+    sidecars: Sequence[Sidecar],
+    expected: Sequence[dict[str, int]],
+) -> None:
+    """Each supplied sidecar must be in the copy, with the live counts."""
+    for sidecar, want in zip(sidecars, expected, strict=True):
+        copy = destination / Path(sidecar.path).name
+        if not copy.is_file():
+            raise LibraryClearError(f"backup is missing the sidecar {copy}")
+        got = dict(sidecar.stats(copy))
+        if got != want:
+            raise LibraryClearError(
+                f"backup sidecar stats {got} do not match "
+                f"the live stats {want}"
+            )
+
+
+def _clear_sidecars(
+    sidecars: Sequence[Sidecar], destination: Path
+) -> list[dict[str, int]]:
+    """Clear every sidecar in order, collecting the counts removed."""
+    counts: list[dict[str, int]] = []
+    for sidecar in sidecars:
+        try:
+            removed = dict(sidecar.clear())
+        except Exception as exc:
+            raise LibraryClearError(
+                f"failed to clear the sidecar {sidecar.path}; the "
+                f"verified backup remains at {destination}: {exc}"
+            ) from exc
+        counts.append(removed)
+    return counts
+
+
+def _clear_records(library: SyxLibrary, destination: Path) -> int:
+    """Clear the library rows, once the sidecars are gone."""
+    try:
+        records = library.clear_records()
+        return int(records)
+    except Exception as exc:
+        raise LibraryClearError(
+            f"failed to clear the library records; the verified "
+            f"backup remains at {destination}: {exc}"
+        ) from exc
+
+
+def clear_library(
+    library: SyxLibrary,
+    *,
+    backup_dir: str | os.PathLike[str],
+    sidecars: Sequence[Sidecar] = (),
+) -> ClearReport:
+    """Back up, verify, then clear the library and its sidecars.
+
+    Clearing deletes rows, so a persistent library is first copied
+    -- with its sidecars -- into the (empty) ``backup_dir`` under a
+    portable lock, and the copy is verified (its record count must
+    match the live library, and each sidecar copy must hold the live
+    sidecar's stats) before anything is deleted: the backup is the
+    only complete copy, so deleting first would leave the library
+    gone for good if the copy turns out wrong. Sidecars are cleared
+    before the rows, because a record's ``record_wave_set`` links
+    point at sidecar rows; clearing the rows first could leave
+    links to sidecar rows that are then removed.
+
+    Any backup, verification or lock refusal raises
+    :class:`LibraryClearError` with the library and its sidecars
+    untouched. An in-memory library has nothing persistent to back
+    up or lock, so it is simply cleared; ``backup_dir`` is not
+    touched and the report's ``backup_dir`` is ``None``.
+
+    The SQLite write reservation protects library rows from concurrent
+    writers through the clear. Callers must separately prevent writes to
+    sidecars until the operation completes.
+    """
+    if library.path == ":memory:":
+        counts: list[dict[str, int]] = []
+        for sidecar in sidecars:
+            counts.append(dict(sidecar.clear()))
+        records = library.clear_records()
+        return ClearReport(None, records, tuple(counts), ":memory:")
+    with _hold_clear_lock(_clear_lock_path(library.path)):
+        destination = _clear_destination(backup_dir)
+        with library.transaction():
+            # Acquire SQLite's write reservation before taking the snapshot.
+            # Other connections cannot change rows until the delete commits.
+            library._db.execute("UPDATE records SET id = id WHERE 0")
+            live = library.count(inactive=True)
+            expected = [dict(sidecar.stats()) for sidecar in sidecars]
+            _backup_library(library, destination, sidecars)
+            _verify_library_copy(destination, library, live)
+            _verify_sidecar_copies(destination, sidecars, expected)
+            counts = _clear_sidecars(sidecars, destination)
+            records = _clear_records(library, destination)
+        return ClearReport(destination, records, tuple(counts), library.path)
 
 
 @dataclass(frozen=True)

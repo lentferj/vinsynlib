@@ -49,3 +49,20 @@ jobs:
 
       - name: Run checks
         run: uv run --no-sync make check
+
+  textual-minimum:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --extra ui
+      - run: uv pip install --python .venv/bin/python "textual==0.80.1"
+      - name: Test the UI against the supported minimum
+        run: >-
+          uv run --no-sync pytest -q --no-cov
+          tests/test_ui_picker.py tests/test_ui_picker_edges.py
+          tests/test_ui_busy.py tests/test_ui_help.py
+          tests/test_ui_detail.py tests/test_ui_ingest_progress.py

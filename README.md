@@ -57,6 +57,9 @@ vinsynlib/
   catalog.py       printed names, plus what has been read off the unit
   syxdb.py         the patch store: digests, duplicates, policy, one copy not three
   sysex.py         the .sqs reader: extract frames, leave meaning to the codec
+  staging.py       files, folders and archives staged safely for an import
+  ingest.py        staged files parsed, then committed under the policy
+  similarity.py    near-duplicate ranking; fields and weights from the project
   livenames.py     names read off the unit, kept between runs
   render.py        table and progress rendering, without Textual
   build.py         which build is running: version, commit, tag
@@ -65,6 +68,12 @@ vinsynlib/
   ui/browser.py    BrowserApp, the AppProtocol implementation
   ui/protocol.py   the App contract screens depend on
   ui/work.py       worker infrastructure: busy gate, error set, idle-close
+  ui/status.py     the status line's colour: refused, attention or plain
+  ui/busy.py       the "please wait" popup, and run_busy to drive it
+  ui/picker.py     the file and folder picker, filter as you type
+  ui/help.py       the ? window, built from the caller's sections
+  ui/detail.py     a record's detail lines, or two records compared
+  ui/ingest.py     the import progress window, with a clean stop
   ui/library.py    the browser screen: adapters declare their capabilities
   ui/confirm.py    a generic yes/no confirmation modal
   ui/report.py     a scrollable block of text, as a modal
@@ -112,11 +121,11 @@ unit or emulator **before** connecting irreplaceable equipment.
 ## Installing it, and who depends on it
 
 This is a library, not a program. It is published on PyPI — the current
-release is 0.6.1 — so the ordinary way to depend on it is a dependency
+release is 0.7.0 — so the ordinary way to depend on it is a dependency
 line:
 
 ```toml
-vinsynlib>=0.6.1
+vinsynlib>=0.7.0
 ```
 
 ```sh

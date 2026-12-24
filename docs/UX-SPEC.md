@@ -153,6 +153,19 @@ calls that table banks everywhere else, and `p2ked`'s own browser called it
 banks while its CLI called it ROMs. `banks` is canonical; `roms` is an
 alias.
 
+### Hiding a library row
+
+Hiding is the reversible alternative to erasing. The row keeps its id and
+its annotations, and an import skips its sound unless duplicate checking
+is bypassed. The CLI reports what changed with one of these lines, the
+last two words of each pair chosen by the `bool` that `hide` and
+`restore` return:
+
+- `record N hidden`
+- `record N was already hidden`
+- `record N restored`
+- `record N was not hidden`
+
 ### Help and exit codes
 
 Every flag has help text. It was half the family that did not, and the
@@ -242,6 +255,9 @@ order, and a tool's own hints go in one place -- after `n note`, before
 Two tools already built their legend from their bindings, which is the
 better way round: a hand-written legend is a second list to keep in step,
 and it drifts.
+
+A window's legend holds at most ten hints (the `Legend` widget's default
+cap); the rest are listed by `?`, never dropped silently.
 
 ---
 

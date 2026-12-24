@@ -16,6 +16,82 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
+## [0.7.0] — 2026-12-24
+
+Release A of the shared feature set agreed for tg500ed, kwsed, emorphed and
+rxved; moves of code those projects copied; no consumer is changed; nothing is
+stricter.
+
+- **Archive and folder staging (`staging.py`).** `stage_import_source` and
+  `materialize_source` expand a plain file, a directory or an archive (zip,
+  tar, gzip, xz, nested, RAR reported as unsupported) into a private staging
+  directory with durable provenance, never taking a member's path on trust; the
+  temp directory name is the caller's through `temp_prefix`.
+
+- **The ingest driver (`ingest.py`).** `parse_staged` turns staged files into
+  `ParsedUnit` batches with no store access (safe in a worker thread) and
+  `commit_units` commits them under a duplicate policy, with a hidden-sound
+  check, per-unit rollback and progress/cancel hooks; `import_path` runs both
+  halves for a CLI, `combine` merges a batch and a summary, and `IngestStore`
+  is the protocol the driver needs from a library.
+
+- **Hidden sounds, reindex and a safe clear (`syxdb.py`).** `HiddenSounds` is
+  the in-memory index of soft-hidden rows, with `hide`, `restore`,
+  `list_hidden`, `hidden_sounds` and `list_records(..., hidden_only=...)` on
+  the store; a record codec's `digest_scheme` / `digest_scheme_key` lets the
+  store detect a digest change and `reindex` recomputes every row's three
+  digests, while `clear_records` deletes all rows; `backup_to` and
+  `clear_library` (with `Sidecar`, `ClearReport` and `LibraryClearError`) take
+  a verified SQLite snapshot before a destructive clear. Library writers are
+  excluded through the clear; callers must separately exclude sidecar writes.
+
+- **Near-duplicate ranking (`similarity.py`).** `find_similar` ranks pairs of
+  records within each bucket and `compare` explains a pair, over fields and
+  weights a project declares in a `SimilaritySpec` of `Field` values.
+
+- **A "please wait" popup (`ui/busy.py`).** `BusyScreen` is the modal wait
+  screen and `run_busy` drives it around work that must block the UI.
+
+- **Status-line colouring (`ui/status.py`).** `status_class` maps a message to
+  the status CSS class (refused, attention or plain) so callers do not repeat
+  the word lists.
+
+- **A capped legend (`ui/hints.py`).** `Legend` is the key-hint widget and
+  `enforce_cap` trims a legend to at most `cap` whole hints (a hint count, not
+  a line budget), raising `LegendCapExceeded` only when `strict=True`.
+
+- **File and folder picking (`ui/picker.py`).** `FilePickerScreen` is the
+  modal picker with filter-as-you-type, an optional folder answer and a
+  remembered start directory.
+
+- **A help window (`ui/help.py`).** `HelpModal` shows the help text that
+  `format_help` / `render_help` build from a caller's sections.
+
+- **Record detail and comparison (`ui/detail.py`).** `RecordDetailScreen`
+  shows one record's detail lines, or two records side by side from
+  `compare_lines`.
+
+- **Import progress (`ui/ingest.py`).** `IngestProgressScreen` is the modal
+  progress window for a staged import, with a clean stop.
+
+### Behaviour notes for adopters
+
+- staging reports a symlinked directory ("symlinked directory not followed",
+  tg500ed skipped it silently) and reports a broken symlink ("broken symlink")
+  only when its name passes the extension filter;
+- staging keeps tg500ed's depth rule -- an archive past "maximum archive
+  depth" is reported and kept as a plain file (kwsed's copy dropped it);
+- `reindex` rewrites the digests only (tg500ed's re-derived names);
+- the busy popup and the progress window never call `dismiss` on a screen that
+  is not on top (Textual pops the top screen; both copies could close another
+  modal);
+- similarity differences read from the lower id to the higher, the A → B the
+  compare view prints (tg500ed could print one backwards);
+- the picker answers a folder with `ctrl+d` only when `allow_directories` is
+  set, and its `remembered_folder` after a folder answer is the folder's
+  parent;
+- emorphed gains archive import by moving to `staging.py`.
+
 ## [0.6.1] — 2026-12-13
 
 Two additive seams, so a browser can report what an import or capture
