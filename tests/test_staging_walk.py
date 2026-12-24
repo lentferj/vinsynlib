@@ -65,13 +65,13 @@ def test_exports_are_exactly_the_public_api() -> None:
 
 
 def test_plain_sorted_depth_first_order(tmp_path: Path) -> None:
-    (tmp_path / "A").mkdir()
-    (tmp_path / "a").mkdir()
-    touch(tmp_path / "A" / "z.syx")
-    touch(tmp_path / "a" / "b.syx")
+    (tmp_path / "Alpha").mkdir()
+    (tmp_path / "alpha-two").mkdir()
+    touch(tmp_path / "Alpha" / "z.syx")
+    touch(tmp_path / "alpha-two" / "b.syx")
     touch(tmp_path / "B.syx")
     files, issues = walk(tmp_path, extensions=SUFFIXES)
-    assert files == ["A/z.syx", "B.syx", "a/b.syx"]
+    assert files == ["Alpha/z.syx", "B.syx", "alpha-two/b.syx"]
     assert issues == []
 
 
