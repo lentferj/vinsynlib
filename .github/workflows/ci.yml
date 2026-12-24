@@ -6,7 +6,9 @@ on:
 
 jobs:
   check:
-    runs-on: ${{ matrix.os }}
+    # Keep one macOS ARM job, but avoid putting the entire macOS matrix
+    # behind the same constrained runner pool.
+    runs-on: ${{ matrix.os == 'macos-latest' && matrix.python-version != '3.13' && 'macos-15-intel' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
