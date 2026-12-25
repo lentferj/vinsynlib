@@ -114,6 +114,21 @@ def _literal(text: str) -> str:
     return markup_escape(text)
 
 
+def _readable_folder(folder: Path) -> Path:
+    """``folder`` when it can be listed, else the home directory.
+
+    A remembered start folder can exist and still be unreadable (lost
+    permissions, a stale network mount); opening on an empty listing, and
+    ``home`` returning to it, would leave the user nowhere to go.
+    """
+    try:
+        with os.scandir(folder):
+            pass
+    except OSError:
+        return Path.home()
+    return folder
+
+
 def _read_entries(
     folder: Path, priority_suffixes: tuple[str, ...]
 ) -> list[_Entry]:
@@ -123,6 +138,10 @@ def _read_entries(
     than one per name.  An entry whose type cannot be read is treated as
     a file: opening it answers with its path, and the caller decides
     whether it is usable.
+
+    Directories come first.  Files with a priority suffix follow, in the
+    order the suffixes are listed (the first suffix a name ends with
+    decides), each group by name; every other file comes last.
     """
     entries: list[_Entry] = [("parent", folder.parent)]
     with os.scandir(folder) as scan:
@@ -138,12 +157,10 @@ def _read_entries(
         if kind == "dir":
             return (0, path.name.lower())
         name = path.name.lower()
-        priority = 2
-        if priority_suffixes and any(
-            name.endswith(suffix) for suffix in priority_suffixes
-        ):
-            priority = 1
-        return (priority, name)
+        for rank, suffix in enumerate(priority_suffixes):
+            if name.endswith(suffix):
+                return (1 + rank, name)
+        return (1 + len(priority_suffixes), name)
 
     # `..` stays first; the rest are sorted among themselves.
     return [entries[0], *sorted(entries[1:], key=key)]
@@ -153,7 +170,8 @@ class FilePickerScreen(ModalScreen[str | None]):
     """Choose a file or a folder, one directory at a time.
 
     ``start`` is a directory, a file or nothing; :func:`start_folder`
-    decides what is opened.  The answer is the absolute path of the file
+    decides what is opened, and a folder that cannot be listed falls back
+    to the home directory.  The answer is the absolute path of the file
     ``⏎`` landed on, or ``None`` when the user cancels.  With
     ``allow_directories``, ``ctrl+d`` instead answers with the current
     directory.  The screen never closes on navigation, so the answer is
@@ -208,7 +226,7 @@ class FilePickerScreen(ModalScreen[str | None]):
         super().__init__()
         self._title = title
         self._allow_directories = allow_directories
-        self._start = Path(start_folder(start))
+        self._start = _readable_folder(Path(start_folder(start)))
         self._folder = self._start
         #: The row to put the cursor on when the directory opens.  The
         #: app uses this to return to the file it was on after a preview

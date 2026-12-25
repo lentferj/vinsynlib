@@ -290,10 +290,14 @@ def find_similar(  # noqa: PLR0913 -- the scan options are the call contract
 
     ``rows`` are records read through ``id``, ``kind``, ``record`` and
     ``sound_digest``; rows of another kind or wrong width are ignored.
-    ``cancel`` is polled between records and a true answer returns what
-    has been found so far with ``cancelled`` set.  ``progress(done,
-    total)`` is called as records are compared.  Nothing is written
-    anywhere.
+    ``limit`` applies to this call alone: a caller that merges several
+    calls (one per kind) passes its own limit to each and cuts the merged
+    list itself.  ``cancel`` is polled between records and a true answer
+    returns what has been found so far with ``cancelled`` set.
+    ``progress(done, total)`` is called as records are compared; ``total``
+    is the number of rows that got a bucket key (the report's ``scanned``),
+    so it excludes rows whose ``bucket_key`` returned ``None``.  Nothing is
+    written anywhere.
     """
     buckets, scanned, unverified = _bucket_rows(rows, spec)
     done = 0

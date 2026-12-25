@@ -16,6 +16,20 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
+## [0.7.1] — 2026-12-25
+
+Fixes found while adopting 0.7.0 in kwsed; nothing is stricter.
+
+- **Picker: priority suffix order is honoured.** `FilePickerScreen` and its
+  listing ranked every priority suffix equally and sorted by name; a caller's
+  ordered tuple (`.syx` before `.mid`) is now the sort order. tg500ed's tuple
+  is ordered too, so its listing may change when it moves to this release.
+- **Picker: an unreadable start folder opens at home.** A start folder that
+  exists but cannot be listed no longer gives an empty table that `home`
+  returns to; the picker opens, and `home` returns to, the home directory.
+- **Similarity: docstring.** `limit` is per call and `progress`'s total is the
+  number of bucketed rows; no behaviour change.
+
 ## [0.7.0] — 2026-12-24
 
 Release A of the shared feature set agreed for tg500ed, kwsed, emorphed and

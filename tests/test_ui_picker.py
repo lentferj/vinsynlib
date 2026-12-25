@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 from typing import cast
 
+import pytest
 from textual.app import App, ComposeResult
 from textual.coordinate import Coordinate
 from textual.widgets import DataTable
@@ -77,6 +78,52 @@ async def test_folders_first_then_priority_suffixes(tmp_path: Path) -> None:
             "Z.SYX",
             "b.txt",
         ]
+
+
+async def test_priority_suffixes_keep_callers_order(tmp_path: Path) -> None:
+    for name in ("b.mid", "a.mid", "z.syx", "m.txt", "c.sysex"):
+        (tmp_path / name).write_bytes(b"x")
+    screen = picker.FilePickerScreen(
+        start=str(tmp_path), priority_suffixes=(".syx", ".mid", ".sysex")
+    )
+    async with PickerApp(screen).run_test() as pilot:
+        await pilot.pause()
+        assert labels(screen) == [
+            "..",
+            "z.syx",
+            "a.mid",
+            "b.mid",
+            "c.sysex",
+            "m.txt",
+        ]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+async def test_an_unreadable_start_folder_opens_at_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "here.syx").write_bytes(b"x")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o000)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+    try:
+        screen = picker.FilePickerScreen(start=str(locked))
+        async with PickerApp(screen).run_test() as pilot:
+            await pilot.pause()
+            assert screen.folder == home
+            assert screen.start == home
+            assert labels(screen) == ["..", "here.syx"]
+            await pilot.press("home")
+            await pilot.pause()
+            assert screen.folder == home
+    finally:
+        locked.chmod(0o755)
 
 
 async def test_enter_on_a_file_answers_its_absolute_path(
