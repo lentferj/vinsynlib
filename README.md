@@ -74,7 +74,9 @@ vinsynlib/
   ui/help.py       the ? window, built from the caller's sections
   ui/detail.py     a record's detail lines, or two records compared
   ui/ingest.py     the import progress window, with a clean stop
+  ui/folderimport.py  folder, archive or file import: stage, parse, commit
   ui/library.py    the browser screen: adapters declare their capabilities
+  ui/dedupe.py     exact duplicate groups and similar-pair review
   ui/confirm.py    a generic yes/no confirmation modal
   ui/report.py     a scrollable block of text, as a modal
   ui/prompt.py     a one-line modal text prompt
@@ -121,11 +123,11 @@ unit or emulator **before** connecting irreplaceable equipment.
 ## Installing it, and who depends on it
 
 This is a library, not a program. It is published on PyPI — the current
-release is 0.7.1 — so the ordinary way to depend on it is a dependency
+release is 0.8.0 — so the ordinary way to depend on it is a dependency
 line:
 
 ```toml
-vinsynlib>=0.7.1
+vinsynlib>=0.8.0
 ```
 
 ```sh
@@ -190,6 +192,73 @@ from vinsynlib import cli
 parser = cli.make_parser("x5cli", "Browse a Korg X5D's sounds.")
 cli.add_common_arguments(parser, port=True, scan=True, channel=True)
 ```
+
+## LibraryScreen 0.8
+
+`LibraryScreen` is the shared browser screen. The 0.8 extension points are
+opt-in constructor arguments; existing callers keep the same defaults.
+
+```python
+from vinsynlib.ui.folderimport import FolderImport
+from vinsynlib.ui.library import LibraryScreen
+
+screen = LibraryScreen(
+    library,
+    detail_provider=build_detail,
+    help_sections=help_sections,
+    backup_dir=new_backup_dir,
+    clear_sidecars=(),  # records-only clear; None disables clear
+    allow_folder_import=True,
+    folder_import=FolderImport(parse=parse_files, extensions=(".syx",)),
+    dedupe_screen=True,
+)
+```
+
+Constructor opt-ins: `kind_cycle` (`T`), `detail_provider` (`d`),
+`help_sections` (`?`), `backup_dir` (`B`), `clear_sidecars` (with
+`backup_dir`, enables `C`), `allow_folder_import` + `folder_import`,
+`dedupe_screen`, and `auto_preview` (permission; defaults to `True`).
+`clear_sidecars=()` means a records-only clear is configured;
+`clear_sidecars=None` leaves clear unwired.
+
+Public extension API (private names remain compatibility paths **through
+0.9**): `visible_records()` is the refill override point (return the rows
+the current view admits) and `current_rows()` is the frozen display-order
+snapshot of the rows on screen. Also public: `cursor_record()`,
+`selected_record()`, `display_name()`, `refresh_title()`, `update_detail()`,
+`refill_keeping_place()`, `drop_row(record)`, `preview_refusal()`,
+`preview_source()`, `play_after_load()`, `show_preview_result(result)`,
+`stage_import(rows=None, *, error=None)`, `choose_policy(...)`. Public
+widget/state names: `TABLE_ID`, `TITLE_ID`, `DETAIL_ID`, `view_cycle`.
+
+Preview: `preview_request(host)` receives a `PreviewHost` and owns the
+preview lifecycle; a callback wins over a synchronous `previewer` for both
+manual and auto preview. `auto_previewer` defaults to the manual previewer;
+`auto_preview` is a permission, not a persisted toggle. A callback/adapter
+must finish by calling `host.show_preview_result(...)` (or
+`screen.show_preview_result(...)`); the preview source is frozen while a
+request is outstanding. `PREVIEW_UNVERIFIED` reports a readback-unavailable
+verdict.
+
+Guards: `erase_guard` and `discard_guard` are independent new seams that
+refuse one mutation by returning a reason string (or `None` to allow); they
+carry no device or sidecar assumption.
+
+Folder import: `FolderImport.parse`/`group` run in a worker with no store,
+widget or settings access. Parsing stops cooperatively after the current
+file, including the final file. `commit_units` and
+`after_unit`/`on_complete` run on the main thread; backup/clear use
+`run_busy(thread=False)`. The chooser offers only the three automatic
+folder policies (safe default: skip same sound); per-hit remains available
+in legacy row imports. `on_picked` owns remembered-folder state. Sidecars,
+field tables, help/detail prose and device adapters remain project-side.
+
+Conformance (`check_library_screen`) takes the same constructor options
+explicitly: `kind_cycle`, `detail_provider`, `help_sections`, `backup_dir`,
+`clear_sidecars`, `auto_preview`. Pass the values you construct with;
+empty tuples are provided values, not absence. `H`/`home`/`end` are
+mandatory declarations; `T`/`d`/`?`/`B`/`C` are required only when the
+matching option is supplied; `a` may be absent when `auto_preview=False`.
 
 ## Where the rules are written down
 

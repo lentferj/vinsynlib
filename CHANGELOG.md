@@ -16,6 +16,77 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
+## [0.8.0] — 2026-12-26
+
+Release B extends the shared library screen and adds opt-in duplicate
+review and folder/archive import. No consumer is changed by this
+release; adoption follows one project at a time. Nothing is stricter
+for consumers that do not opt in, except the library-screen conformance
+declaration noted below.
+
+- **LibraryScreen public extension API (new seams).** `visible_records()`
+  is the refill override point and `current_rows()` is the frozen
+  display-order snapshot; `cursor_record()`, `selected_record()`,
+  `refresh_title()`, `update_detail()`, `display_name()`,
+  `preview_refusal()`, `preview_source()`, `play_after_load()`,
+  `show_preview_result()` and `stage_import()` are public. The
+  corresponding private names remain compatibility paths **through
+  0.9**. `TABLE_ID`, `TITLE_ID`, `DETAIL_ID` and `view_cycle` are the
+  public widget/state names.
+- **Hidden rows and the hidden view.** Hidden records are a separate
+  view; default listing, search/rating filters and `stage_import()`
+  /capture skip them, including dry runs, while an explicit BYPASS
+  import can still target a hidden duplicate. The hidden view keeps the
+  current search, rating filter and order, and the status reports
+  `(N already hidden)` where relevant.
+- **Opt-in library keys.** `T`/`cycle_kind`, `d`/`detail`,
+  `?`/`help`, `B`/`backup_library` and `C`/`clear_library` appear only
+  when the matching constructor options are supplied. `H` toggles
+  hide/restore and `home`/`end` move the cursor; they are part of the
+  declared library-screen key set. `C` clear is a 3-step confirmation
+  and refuses without a configured backup dir or configured clear
+  sidecars; verify-before-clear and sidecar handling are explicit.
+- **PreviewHost and callback preview (new seam).** `preview_request`
+  takes a `PreviewHost` and owns the preview lifecycle; a callback wins
+  over a synchronous `previewer` for both manual and auto preview.
+  `auto_previewer` defaults to the manual previewer; `auto_preview`
+  controls permission (not a persisted toggle). Adapters must finish by
+  calling `show_preview_result()`, and the preview source is frozen
+  while a request is outstanding. `PREVIEW_UNVERIFIED` is the
+  readback-unavailable verdict.
+- **Mutation guards (new seams).** `erase_guard` and `discard_guard`
+  refuse one mutation by returning a reason string (or `None` to
+  allow); they carry no device or sidecar assumption.
+- **Opt-in DedupeScreen (`ui/dedupe.py`).** `dedupe_screen=True`
+  replaces the legacy two-press `D` report/walk with the shared
+  `DedupeScreen` modal; no scan runs at construction. Exact groups are
+  store-backed; similar-pair review is explicit and review-only (no
+  merge/discard from a similar pair). Similarity runs in a worker via a
+  caller-supplied `similar_provider` over immutable row snapshots and
+  reports progress through explicit callbacks; untierable groups are
+  named and skipped, never invented. Esc/q/backspace clear the regex,
+  then return from similar to exact, then close.
+- **Folder/archive import (`ui/folderimport.py`, opt-in).** 
+  `FolderImport(parse=..., extensions=...)` configures the shared
+  folder/archive/file flow; `allow_folder_import=True` and
+  `folder_import=` opt in. The parser/group run in a worker with no
+  store/widget/settings access; parsing stops cooperatively after the
+  current file, including the final file. `commit_units` and
+  `after_unit`/`on_complete` run on the main thread; backup/clear use
+  `run_busy(thread=False)`. The chooser offers only the three automatic
+  folder policies (safe default: skip same sound); per-hit remains in
+  legacy row imports. `on_picked` owns remembered-folder state.
+  Sidecars, field tables, help/detail prose and device adapters remain
+  project-side.
+- **Conformance is stricter.** `check_library_screen` now requires
+  `H`/`toggle_hide`, `home`/`cursor_home` and `end`/`cursor_end`
+  declarations (**stricter**). `T`/`cycle_kind`, `d`/`detail`, `?`/`help`
+  and `B`/`backup_library` are required only when the matching constructor
+  options are supplied; `C`/`clear_library` only when both
+  `clear_sidecars` and `backup_dir` are supplied; `a`/
+  `toggle_auto_preview` is optional when `auto_preview=False`. Empty
+  tuples count as provided values, not absence.
+
 ## [0.7.1] — 2026-12-25
 
 Fixes found while adopting 0.7.0 in kwsed; nothing is stricter.

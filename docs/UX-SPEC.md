@@ -245,6 +245,91 @@ undo never starts behind a write that is already in flight. The second
 keypress is refused as busy rather than queued, because the unit is one
 thing at a time.
 
+### Library window (0.8.0)
+
+The library screen is a modal browser over the persistent store. Its base
+keys are always declared; `T`/`d`/`?`/`B`/`C` appear only when the matching
+constructor option is supplied.
+
+| Key | Action |
+| --- | --- |
+| `f` | toggle favourite |
+| `*` | set rating |
+| `t` | edit tags |
+| `n` | edit note |
+| `/` | search |
+| `V` | rating filter |
+| `v` | cycle view (`all` / `favs` / `non-favs` / `hidden` when supported) |
+| `s` | cycle sort |
+| `w` | toggle write gate |
+| `I` | import |
+| `c` | capture |
+| `D` | dedupe |
+| `i` | send |
+| `l` | preview |
+| `a` | toggle auto-preview |
+| `p` | toggle auto-play |
+| `E` | erase |
+| `H` | hide / restore |
+| `home` / `end` | first / last row |
+| `T` | cycle kind filter (conditional) |
+| `d` | detail (conditional) |
+| `?` | help (conditional) |
+| `B` | back up library (conditional) |
+| `C` | clear library (conditional) |
+| `esc` | close / clear the active layer |
+| `q` | close the library |
+
+`B` writes a verified backup before destructive clear flows; `C` is a
+3-step `CLEAR LIBRARY` confirmation and refuses unless a backup dir and
+clear sidecars are configured (verify-before-clear; sidecars are explicit).
+`H` moves a row into or out of the `hidden` view and reports the result in
+the status line. The hidden view keeps the current search, rating filter and
+order; hidden rows are skipped by default listing, import/capture and dry
+checks (except an explicit BYPASS import), and the status reports
+`(N already hidden)` where relevant.
+
+Escape layering: `esc` clears search, then rating filter, then kind filter,
+then returns from the hidden view to `all`, then closes. `q` closes the
+library (it does not step through those layers).
+
+Preview callback ownership: a `preview_request` callback owns the preview
+lifecycle and wins over a synchronous previewer for both manual and auto
+preview; it must finish with `show_preview_result()`, and the source is
+frozen while outstanding. Automatic folder import offers only three
+policies (safe default: skip same sound); per-hit duplicate choice remains
+in legacy row imports.
+
+### Dedupe window (0.8.0)
+
+The shared dedupe modal is opt-in (`dedupe_screen=True`). It shows exact
+store duplicate groups by default and can run an explicit similar-pair
+review.
+
+| Key | Action |
+| --- | --- |
+| `k` / `b` / `enter` | keep best (exact mode) |
+| `m` | merge selected duplicate into survivor (exact mode) |
+| `d` | discard selected row (exact mode) |
+| `H` | hide selected row / side |
+| `r` | reload (exact) / rescan (similar) |
+| `s` | toggle similar review (optional, when a provider is configured) |
+| `/` | search (similar mode) |
+| `left` / `right` / `tab` | choose side (similar mode) |
+| `1` / `2` | hide first / second side (similar mode) |
+| `enter` | compare (similar mode) |
+| `l` | preview |
+| `a` | toggle auto-preview |
+| `p` | toggle auto-play |
+| `w` | toggle write gate |
+| `?` | help (optional) |
+| `esc` / `q` / `backspace` | clear regex, then similar→exact, then close |
+
+Similar review is review-only: it does not merge or discard. Untierable
+groups are named and skipped; the screen never invents tiers.
+`esc`/`q`/`backspace` clear the regex filter, then return from similar to
+exact, then close (unlike the library, where `q` closes immediately).
+
 ### The legend
 
 The legend wraps rather than truncates: a footer that silently drops its

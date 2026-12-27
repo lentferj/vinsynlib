@@ -33,6 +33,23 @@ four siblings without one (rxved, p2ked, emorphed, kwsed), is deferred
 follow-up work -- one consumer at a time, as §3 does for the version-gate
 check. No consumer is touched on this branch.
 
+## Status, 0.8.0
+
+Release B of the shared feature set is implemented in the library with no
+consumers changed. It adds the LibraryScreen public extension API (private
+compatibility through 0.9), hidden-view/default import filtering including
+dry runs, opt-in `T`/`d`/`?`/`B`/`C`, `H`/`home`/`end`, `PreviewHost` and
+`preview_request` callback previews (with `auto_previewer`, `auto_preview`
+permission and `PREVIEW_UNVERIFIED`), mutation guards, opt-in
+`DedupeScreen` with worker similarity and explicit callbacks, and
+`FolderImport` with its approved three-policy chooser. Conformance is
+stricter for the declared library-screen keys as documented.
+
+Consumer adoption remains open (tg500ed → kwsed → emorphed → rxved), one
+project at a time; p2ked is a required compatibility check. CI/version/OS/
+minimum-Textual matrix, network audit and release publication remain
+release checks, not completed by a task card.
+
 ## Status, 0.7.0
 
 Release A of the shared feature set has landed with no consumers; adoption
