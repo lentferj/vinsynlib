@@ -206,6 +206,7 @@ def test_the_constant_matches_the_shared_screens_bindings() -> None:
         (b.key, b.action)
         for b in LibraryScreen.BINDINGS
         if b.key not in ("escape", "q")
+        and (b.key, b.action) not in conformance.LIBRARY_CONDITIONAL_KEYS
     )
     assert expected == conformance.LIBRARY_KEYS
 

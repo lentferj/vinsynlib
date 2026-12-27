@@ -32,6 +32,15 @@ The adapters themselves are plain Protocols with no Textual types; the
 browser built on them has Textual in its class bases. Importing this
 module therefore needs the ``ui`` extra, which is the price of keeping
 the screen here beside the contracts it hands off to.
+
+The shared folder/archive/file import is an explicit opt-in
+(``allow_folder_import`` + ``folder_import``): ``parse``/``group`` run in a
+worker without SQLite/widgets/settings, while ``commit_units`` and
+``after_unit``/``on_complete`` run on the main thread.  The folder chooser
+offers only the three automatic policies (safe default: skip same sound);
+per-hit remains available in legacy row imports.  ``on_picked`` retains
+caller ownership of folder memory.  ``allow_folder_import=False`` is
+backwards compatible.
 """
 
 from __future__ import annotations
@@ -42,29 +51,45 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, Protocol, cast, runtime_checkable
+from pathlib import Path
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Protocol,
+    cast,
+    runtime_checkable,
+)
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Static
+from textual.widgets.data_table import RowDoesNotExist
 
 from .. import config as config_module
 from .. import favorites as favorites_module
+from .. import syxdb
 from ..syxdb import (
     TIER_TEXT,
     Ask,
     Decision,
     DuplicatePolicy,
     ImportRun,
+    Sidecar,
     Skip,
     SyxLibrary,
+    SyxRecord,
     apply_policy,
 )
+from .busy import run_busy
 from .confirm import ConfirmScreen
+from .detail import RecordDetailScreen
+from .help import HelpModal, HelpSections
 from .modals import ChoiceScreen, RatingFilter, RatingFilterScreen
 from .prompt import PromptScreen
 from .protocol import AppProtocol
@@ -94,24 +119,50 @@ def markup_escape(text: str) -> str:
     return escaped
 
 
+if TYPE_CHECKING:
+    from .folderimport import FolderImport, FolderImportController
+
 __all__ = [
+    "DETAIL_ID",
     "KEY_HINTS",
     "PREVIEW_FAILED",
     "PREVIEW_MISMATCH",
     "PREVIEW_REFUSED",
     "PREVIEW_REMAP",
+    "PREVIEW_UNVERIFIED",
     "PREVIEW_VERIFIED",
+    "TABLE_ID",
+    "TITLE_ID",
     "CaptureItem",
     "CaptureSource",
     "DryRunResult",
+    "FolderImport",
     "LibraryScreen",
+    "PreviewHost",
     "PreviewResult",
     "Previewer",
     "Sender",
     "SourceBank",
     "SourceRow",
     "dry_run_import",
+    "markup_escape",
 ]
+
+
+def __getattr__(name: str) -> object:
+    if name == "FolderImport":
+        from .folderimport import FolderImport  # noqa: PLC0415
+
+        return FolderImport
+    raise AttributeError(name)
+
+
+#: The widget id of the library's record table (no leading ``#``).
+TABLE_ID = "library-table"
+#: The widget id of the library's title line (no leading ``#``).
+TITLE_ID = "library-title"
+#: The widget id of the library's detail line (no leading ``#``).
+DETAIL_ID = "library-detail"
 
 #: The browser's own key legend, in the order the keys are bound. A screen
 #: that advertises a key it has not wired is worse than one that says
@@ -135,6 +186,9 @@ KEY_HINTS: tuple[str, ...] = (
     "a auto-preview",
     "p auto-play",
     "E erase",
+    "H hide/restore",
+    "home first row",
+    "end last row",
     "esc close",
 )
 
@@ -163,6 +217,8 @@ PREVIEW_MISMATCH = "mismatch"
 PREVIEW_REFUSED = "refused"
 #: The exchange itself failed before a verdict could be reached.
 PREVIEW_FAILED = "failed"
+#: The record was handed to an async preview worker but not read back.
+PREVIEW_UNVERIFIED = "unverified"
 
 
 @dataclass(frozen=True)
@@ -313,6 +369,19 @@ class Previewer(Protocol):
     ) -> PreviewResult: ...
 
 
+@runtime_checkable
+class PreviewHost(Protocol):
+    """The host a preview callback inspects and reports back to."""
+
+    def preview_refusal(self) -> str | None: ...
+
+    def preview_source(self) -> tuple[bytes, str] | None: ...
+
+    def play_after_load(self) -> bool: ...
+
+    def show_preview_result(self, result: PreviewResult) -> None: ...
+
+
 class _ImportConfirmScreen(ConfirmScreen):
     """One duplicate question, with a stop key that is not a discard.
 
@@ -446,6 +515,23 @@ def dry_run_import(
 def _literal(text: Any) -> str:
     """Stored text as markup that renders as itself, never as a tag."""
     return markup_escape(str(text))
+
+
+def _run_guard(
+    guard: Callable[[SyxRecord], str | None] | None, row: SyxRecord
+) -> str | None:
+    """Run a mutation guard, failing closed on guard errors.
+
+    Only the injected guard is wrapped; a ``None`` guard allows the
+    mutation. Any :class:`Exception` from the guard becomes a refusal
+    reason so a broken guard cannot let a mutation through.
+    """
+    if guard is None:
+        return None
+    try:
+        return guard(row)
+    except Exception as exc:
+        return f"guard failed: {exc}"
 
 
 def _capture_failures(source: Any) -> list[tuple[int, str]]:
@@ -588,6 +674,28 @@ def _save_ui_toggles(
     settings.save_ui_state("library.autoplay", autoplay, path)
 
 
+def _validate_kind_cycle(
+    kind_cycle: Sequence[str] | None,
+) -> tuple[str, ...]:
+    """Return a validated kind cycle, or ``()`` when unwired."""
+    if kind_cycle is None:
+        return ()
+    kinds = tuple(kind_cycle)
+    if not kinds:
+        return ()
+    seen: set[str] = set()
+    for kind in kinds:
+        if kind != kind.strip() or not kind.strip():
+            raise ValueError(
+                "kind_cycle entries must be non-empty and free "
+                f"of surrounding whitespace: {kind!r}"
+            )
+        if kind in seen:
+            raise ValueError(f"kind_cycle entries must be unique: {kind!r}")
+        seen.add(kind)
+    return kinds
+
+
 class LibraryScreen(ModalScreen[None]):
     """A browser over the persistent sysex library.
 
@@ -608,6 +716,21 @@ class LibraryScreen(ModalScreen[None]):
     one stamped with the library's name. The owner guard stays the truth
     either way: a file headed by another tool's name is still refused.
     """
+
+    #: The widget id of the record table (no leading ``#``).
+    TABLE_ID: ClassVar[str] = "library-table"
+    #: The widget id of the title line (no leading ``#``).
+    TITLE_ID: ClassVar[str] = "library-title"
+    #: The widget id of the detail line (no leading ``#``).
+    DETAIL_ID: ClassVar[str] = "library-detail"
+    #: The view names ``v`` cycles through. ``hidden`` is kept only when
+    #: the store can hide and restore rows.
+    view_cycle: ClassVar[tuple[str, ...]] = (
+        "all",
+        "favs",
+        "non-favs",
+        "hidden",
+    )
 
     #: The family's four policies, in the order the screen offers them. The
     #: safe per-hit answer is first so a plain enter never discards anything.
@@ -642,6 +765,14 @@ class LibraryScreen(ModalScreen[None]):
         Binding("a", "toggle_auto_preview", "Auto-preview"),
         Binding("p", "toggle_auto_play", "Auto-play"),
         Binding("E", "erase", "Erase"),
+        Binding("H", "toggle_hide", "Hide/restore"),
+        Binding("home", "cursor_home", "First row", priority=True),
+        Binding("end", "cursor_end", "Last row", priority=True),
+        Binding("B", "backup_library", "Backup"),
+        Binding("C", "clear_library", "Clear"),
+        Binding("T", "cycle_kind", "Kind"),
+        Binding("d", "detail", "Detail"),
+        Binding("question_mark", "help", "Help"),
         Binding("escape", "close", "Close"),
         Binding("q", "quit", "Close"),
     ]
@@ -663,7 +794,7 @@ class LibraryScreen(ModalScreen[None]):
     }
     """
 
-    def __init__(  # noqa: PLR0913 -- one keyword per injected application seam
+    def __init__(  # noqa: PLR0913, PLR0915 -- one keyword per injected application seam
         self,
         library: Any,
         *,
@@ -671,20 +802,88 @@ class LibraryScreen(ModalScreen[None]):
         write_gate: Any = None,
         send_handler: Callable[[SourceBank], None] | None = None,
         previewer: Previewer | None = None,
+        preview_request: Callable[[PreviewHost], None] | None = None,
+        auto_previewer: Previewer | None = None,
+        auto_preview: bool = True,
         capture_source: CaptureSource | None = None,
         import_source: Callable[[], list[SourceRow] | None] | None = None,
+        allow_folder_import: bool = False,
+        folder_import: FolderImport | None = None,
         ui_state_path: str | None = None,
         ui_state_settings: config_module.Settings | None = None,
         row_note: Callable[..., str] | None = None,
         extra_column: tuple[str, Callable[[Any], str]] | None = None,
+        kind_cycle: Sequence[str] | None = None,
+        detail_provider: Callable[[SyxRecord], list[str]] | None = None,
+        help_sections: HelpSections | None = None,
+        erase_guard: Callable[[SyxRecord], str | None] | None = None,
+        discard_guard: Callable[[SyxRecord], str | None] | None = None,
+        dedupe_screen: bool = False,
+        similar_provider: (
+            Callable[
+                [
+                    tuple[Any, ...],
+                    Callable[[], bool],
+                    Callable[[int, int], None],
+                ],
+                Any,
+            ]
+            | None
+        ) = None,
+        similar_kind: str | None = None,
+        dedupe_compare_lines: Callable[[Any], list[str]] | None = None,
+        dedupe_help_sections: HelpSections | None = None,
+        arm_write: Callable[[Callable[[], None]], None] | None = None,
+        backup_dir: Callable[[], Path] | None = None,
+        backup_companions: Sequence[str | os.PathLike[str]] = (),
+        clear_sidecars: Sequence[Sidecar] | None = None,
         **kwargs: Any,
     ) -> None:
+        """Build the library screen.
+
+        ``erase_guard`` and ``discard_guard`` are independent optional
+        seams that refuse one mutation by returning a reason string (or
+        ``None`` to allow). They carry no device or sidecar assumption;
+        a modal dedupe integration must pass its own guards or
+        explicitly preserve store-keyed links, because the shared
+        :class:`~vinsynlib.ui.dedupe.DedupeScreen` has no dependency
+        source.
+
+        ``dedupe_screen`` defaults to ``False`` and preserves the legacy
+        two-press ``D`` report/walk. Set it to ``True`` to opt in
+        explicitly to the shared :class:`~vinsynlib.ui.dedupe.DedupeScreen`
+        modal; no scan runs on screen construction. The modal is wired to
+        this screen's existing preview, gate, settings and discard-guard
+        seams (the caller still supplies device gates and preview
+        adapters). Similarity and comparison hooks are passed through as
+        immutable row snapshots to the provider; the library and dedupe
+        screens keep distinct help sections.
+
+        ``allow_folder_import`` opts in to the shared folder/archive/file
+        import and requires ``folder_import=``.  The default
+        (``allow_folder_import=False``) is backwards compatible: disabled
+        screens do not construct a controller, parse, open a shared picker
+        or replace the legacy ``import_source``.  Supplying the
+        configuration alone is not opt-in.
+
+        For the shared flow, ``parse``/``group`` run in a worker without
+        SQLite, widgets or settings; ``commit_units`` and ``after_unit``/
+        ``on_complete`` run on the main thread.  The folder chooser offers
+        only the three automatic policies (safe default: skip same sound);
+        per-hit remains available in legacy row imports.
+        ``on_picked`` is how the caller retains ownership of folder memory.
+        """
         super().__init__(**kwargs)
         self._library = _coerce_library(library)
         self._favorites = favorites
         self._write_gate = write_gate
         self._send_handler = send_handler
         self._previewer = previewer
+        self._preview_request = preview_request
+        self._auto_previewer = (
+            previewer if auto_previewer is None else auto_previewer
+        )
+        self._auto_preview_permission = auto_preview
         self._capture_source = capture_source
         # The project picks files and parses them; this screen only walks
         # the rows it hands back. None is a wiring gap, not a prompt to
@@ -695,6 +894,21 @@ class LibraryScreen(ModalScreen[None]):
         # through the public :meth:`stage_import`, so the screen says it
         # is waiting instead of claiming there was nothing to import.
         self._import_source = import_source
+        # The shared folder/archive/file import is opt-in: the explicit
+        # flag owns activation, so supplying a configuration alone does
+        # not replace the legacy import seam. The check comes before any
+        # screen or staging directory is created.
+        if allow_folder_import and folder_import is None:
+            raise ValueError("allow_folder_import requires folder_import=")
+        self._folder_import_controller: FolderImportController | None = None
+        if allow_folder_import and folder_import is not None:
+            from .folderimport import (  # noqa: PLC0415
+                FolderImportController,
+            )
+
+            self._folder_import_controller = FolderImportController(
+                self, folder_import
+            )
         self._ui_state_path = ui_state_path
         # The toggles' file is the application's ui-state file, and the
         # owner guard is the truth about whose it is. The settings object
@@ -720,6 +934,24 @@ class LibraryScreen(ModalScreen[None]):
         self._row_note = row_note
         self._row_note_takes_match = _wants_match(row_note)
         self._extra_column = extra_column
+        self._kind_cycle = _validate_kind_cycle(kind_cycle)
+        self._kind_filter: str | None = None
+        self._detail_provider = detail_provider
+        self._help_sections = help_sections
+        # Optional mutation guards: None preserves the old behavior.
+        # A non-None return (including an empty string) refuses the
+        # mutation; the guard is the only code the refusal catch wraps.
+        self._erase_guard = erase_guard
+        self._discard_guard = discard_guard
+        self._backup_dir = backup_dir
+        # Copy at construction: no I/O, and later caller mutation must not
+        # leak into a frozen backup operation.
+        self._backup_companions = tuple(backup_companions)
+        # ``None`` means the clear feature is unwired; an explicit empty
+        # tuple means records-only clear is configured.
+        self._clear_sidecars = (
+            None if clear_sidecars is None else tuple(clear_sidecars)
+        )
         self._rows: list[Any] = []
         self._display: dict[int, str] = {}
         # The view is a question about the rows, not a mutation of them: all
@@ -736,23 +968,47 @@ class LibraryScreen(ModalScreen[None]):
         # Dedupe is a two-press action: the first press only reports, the
         # second starts the walk. The flag is the report's half-state; a live
         # walk owns the screen through ``_chain_live`` and ``_import_token``.
+        # ``dedupe_screen`` opts in to the shared DedupeScreen modal instead;
+        # the default keeps the legacy walk. Similarity rows are passed to
+        # the provider as immutable snapshots by DedupeScreen.
         self._dedupe_report = False
         self._dedupe_token: object | None = None
+        self._dedupe_screen = bool(dedupe_screen)
+        self._dedupe_similar_provider = similar_provider
+        self._dedupe_similar_kind = similar_kind
+        self._dedupe_compare_lines = dedupe_compare_lines
+        self._dedupe_help_sections = dedupe_help_sections
+        self._dedupe_arm_write = arm_write
+        # The modal currently owned by this screen; only this instance may be
+        # cleared on dismiss so a stale close cannot clear a newer modal.
+        self._dedupe_modal: Any = None
+        # A backup is a single busy job: the token keeps stale callbacks from
+        # touching a later run or an unmounted screen.
+        self._backup_token: object | None = None
+        # Clear is a modal chain with phase ownership: the token marks the
+        # active chain and the phase rejects stale/repeated callbacks.
+        self._clear_token: object | None = None
+        self._clear_phase: str | None = None
         # Preview is a synchronous adapter call here, but the flag still
         # guards re-entry from a timer callback that lands while a preview
         # is running. The anchor is a record id, so a refill that lands on
         # the same row is not mistaken for a cursor move.
         self._auto_preview = False
+        self._auto_preview_saved = False
         self._auto_play = False
         self._preview_in_flight = False
+        self._preview_source_snapshot: tuple[bytes, str] | None = None
         self._preview_timer: Any = None
         self._preview_anchor_id: int | None = None
         self._refilling = False
         if ui_state_path is not None:
-            self._auto_preview = _load_ui_toggle(
+            self._auto_preview_saved = _load_ui_toggle(
                 self._ui_state_settings,
                 ui_state_path,
                 "library.autopreview",
+            )
+            self._auto_preview = (
+                self._auto_preview_saved and self._auto_preview_permission
             )
             self._auto_play = _load_ui_toggle(
                 self._ui_state_settings,
@@ -763,18 +1019,29 @@ class LibraryScreen(ModalScreen[None]):
     @property
     def chain_live(self) -> bool:
         """Whether an interactive chain owns the screen right now."""
-        return self._chain_live
+        controller = self._folder_import_controller
+        return (
+            self._chain_live
+            or self._clear_token is not None
+            or (controller is not None and controller.active)
+        )
 
     # --- the consumer subclass's public surface ------------------------------
     #
     # A consumer screen subclasses this one to add its instrument's own
-    # keys -- a device action the family cannot guess at. The five
-    # spellings below are the whole of what such a subclass may reach:
-    # the store, the view's rows, the status line, the busy refusal and
-    # the place-keeping refill, each delegating one way to the private
-    # that serves the base screen's own keys with the same contract. A
-    # subclass that reaches past them reaches an underscore that may be
-    # refactored without notice; these are the ones the library promises.
+    # keys -- a device action the family cannot guess at. The names below
+    # are the surface the library promises: the store, the view's rows and
+    # state, the status line, the busy refusal and the place-keeping
+    # refill, each delegating one way to the private that serves the base
+    # screen's own keys with the same contract. ``visible_records`` is the
+    # override point for which rows a refill shows (a legacy private
+    # override is still honoured through the default wrapper);
+    # ``current_rows`` is a frozen snapshot of the table as it stands; and
+    # ``drop_row`` removes one already-hidden/deleted store row from the
+    # table without mutating storage. The matching private methods and
+    # attributes remain compatibility paths through vinsynlib 0.9; new
+    # code should use the public names. A subclass that reaches past these
+    # reaches an underscore that may be refactored without notice.
 
     @property
     def library(self) -> Any:
@@ -792,6 +1059,42 @@ class LibraryScreen(ModalScreen[None]):
         """
 
         return self._library
+
+    @property
+    def view(self) -> str:
+        """The active view name (``all``, ``favs`` or ``non-favs``)."""
+        return self._view
+
+    @property
+    def search(self) -> str:
+        """The committed search string, or ``""`` for no search."""
+        return self._search
+
+    @property
+    def order(self) -> str:
+        """The active row ordering."""
+        return self._order
+
+    @property
+    def rating_filter(self) -> RatingFilter | None:
+        """The active rating filter, or ``None`` for none."""
+        return self._rating_filter
+
+    @property
+    def write_gate(self) -> Any:
+        """The write gate seam, as handed to the constructor."""
+        return self._write_gate
+
+    def display_name(self, record: Any) -> str:
+        """The disambiguated name shown for ``record``, unescaped.
+
+        Falls back to the record's own name when the table has not
+        rendered it yet.
+        """
+        name = self._display.get(record.id)
+        if name is not None:
+            return name
+        return str(record.name)
 
     def current_rows(self) -> tuple[Any, ...]:
         """The rows the current view shows, as a snapshot tuple.
@@ -812,6 +1115,63 @@ class LibraryScreen(ModalScreen[None]):
 
         return tuple(self._rows)
 
+    def cursor_record(self) -> Any | None:
+        """The highlighted record, or ``None`` when nothing is selected.
+
+        Delegates to ``_cursor_record``; the private method remains a
+        compatibility path through vinsynlib 0.9.
+        """
+        return self._cursor_record()
+
+    def selected_record(self) -> Any | None:
+        """The highlighted record, or ``None`` after refusing the absence.
+
+        Delegates to ``_selected_record``; the private method remains a
+        compatibility path through vinsynlib 0.9.
+        """
+        return self._selected_record()
+
+    def visible_records(self) -> list[Any]:
+        """The rows the current view admits; the refill override point.
+
+        A subclass overrides this to narrow or extend the view. The
+        default delegates to the legacy private implementation, so an
+        older subclass that overrode ``_visible_records`` still takes
+        effect. ``_visible_records`` remains a compatibility path through
+        vinsynlib 0.9.
+        """
+        return self._visible_records()
+
+    def refresh_title(self) -> None:
+        """Refresh the title line from the current view state.
+
+        Delegates to ``_refresh_title``; the private method remains a
+        compatibility path through vinsynlib 0.9.
+        """
+        self._refresh_title()
+
+    def update_detail(self) -> None:
+        """Refresh the detail line for the highlighted record.
+
+        Delegates to ``_update_detail``; the private method remains a
+        compatibility path through vinsynlib 0.9.
+        """
+        self._update_detail()
+
+    def choose_policy(
+        self,
+        chosen: Callable[[DuplicatePolicy], None],
+        *,
+        cancelled: str = "import cancelled",
+    ) -> None:
+        """Ask which duplicate policy the next run should use.
+
+        Delegates to ``_choose_policy`` so a legacy override still
+        applies; the private method remains a compatibility path through
+        vinsynlib 0.9.
+        """
+        self._choose_policy(chosen, cancelled=cancelled)
+
     def say(self, message: str, *, refused: bool = False) -> None:
         """Report through the status line, as the screen's own keys do.
 
@@ -820,7 +1180,8 @@ class LibraryScreen(ModalScreen[None]):
         to the application's status channel as well as the screen's. A
         subclass reports through this instead of writing the status
         widget itself so the application hears what its key said, the
-        way it hears every other key.
+        way it hears every other key. Delegates to ``_say``; the private
+        method remains a compatibility path through vinsynlib 0.9.
         """
 
         self._say(message, refused=refused)
@@ -835,7 +1196,9 @@ class LibraryScreen(ModalScreen[None]):
         channel) and its sentence is returned; ``None`` means the screen
         is free and nothing was said. The sentence, not a bool, is the
         answer because a subclass may want to show or log the reason
-        without re-reading the status line it just rendered.
+        without re-reading the status line it just rendered. Delegates
+        to ``_refuse_if_busy``; the private method remains a
+        compatibility path through vinsynlib 0.9.
         """
 
         return _BUSY_REFUSAL if self._refuse_if_busy() else None
@@ -850,10 +1213,77 @@ class LibraryScreen(ModalScreen[None]):
         falls back honestly if it did not, and refreshes the detail
         line and title beside the table. Once per key, not once per row
         -- each refill is a full rebuild, which is why the import chain
-        throttles its own to every 25 inserts.
+        throttles its own to every 25 inserts. Delegates to
+        ``_refill_keeping_place``; the private method remains a
+        compatibility path through vinsynlib 0.9.
         """
 
         self._refill_keeping_place()
+
+    def drop_row(self, record: Any) -> None:
+        """Remove one row from the table without a full rebuild.
+
+        ``record`` is a store row that is already hidden or deleted in
+        the store; this updates the table and local view state only and
+        never mutates storage. When another displayed row shares the
+        same raw name, the table is refilled so disambiguated names
+        stay correct. Missing table/row state falls back to a full
+        refill. No auto-preview is scheduled by this operation.
+        """
+        try:
+            table = self.query_one("#library-table", DataTable)
+        except NoMatches:
+            self.refill_keeping_place()
+            return
+        saved_y = table.scroll_y
+        old_row = table.cursor_row or 0
+
+        def restore_scroll() -> None:
+            with contextlib.suppress(NoMatches, KeyError, RowDoesNotExist):
+                table.scroll_to(
+                    y=min(saved_y, table.max_scroll_y),
+                    animate=False,
+                    force=True,
+                )
+
+        twin_shown = any(
+            row.id != record.id and row.name == record.name
+            for row in self._rows
+        )
+        if twin_shown:
+            self.refill_keeping_place()
+            restore_scroll()
+            self.call_after_refresh(restore_scroll)
+            return
+        try:
+            self._cancel_preview_timer()
+            self._refilling = True
+            try:
+                table.remove_row(str(record.id))
+                self._rows = [row for row in self._rows if row.id != record.id]
+                self._display.pop(record.id, None)
+                if self._rows:
+                    table.move_cursor(
+                        row=min(old_row, len(self._rows) - 1),
+                        scroll=False,
+                    )
+            finally:
+                self._refilling = False
+            self._preview_anchor_id = self._cursor_id()
+            self._update_detail()
+            self._refresh_title()
+        except (NoMatches, KeyError, RowDoesNotExist):
+            self._refilling = False
+            self.refill_keeping_place()
+        restore_scroll()
+        self.call_after_refresh(restore_scroll)
+
+    def _drop_row(self, record: Any) -> None:
+        """Compatibility wrapper; delegates to :meth:`drop_row`.
+
+        Remains a compatibility path through vinsynlib 0.9.
+        """
+        self.drop_row(record)
 
     def compose(self) -> ComposeResult:
         with Vertical(id="library-dialog"):
@@ -917,7 +1347,9 @@ class LibraryScreen(ModalScreen[None]):
         All three questions go to the store, so the table, the detail line
         and a later send see the same selection. A rating filter with zero
         stars is no filter at all -- that is how :class:`RatingFilterScreen`
-        spells "clear" -- and an empty search is likewise every name.
+        spells "clear" -- and an empty search is likewise every name. The
+        hidden view asks the store for hidden rows only and keeps the same
+        search, rating filter and order, but not the favourites filter.
         """
         favourites: bool | None = None
         if self._view == "favs":
@@ -932,20 +1364,37 @@ class LibraryScreen(ModalScreen[None]):
                 rating_at_least = flt.stars
             else:
                 rating_equal = flt.stars
-        return cast(
-            list[Any],
-            self._library.list_records(
-                search=self._search or None,
-                favourites=favourites,
-                rating_equal=rating_equal,
-                rating_at_least=rating_at_least,
-                order=self._order,
-            ),
-        )
+        if self._view == "hidden":
+            rows = cast(
+                list[Any],
+                self._library.list_records(
+                    hidden_only=True,
+                    search=self._search or None,
+                    favourites=None,
+                    rating_equal=rating_equal,
+                    rating_at_least=rating_at_least,
+                    order=self._order,
+                ),
+            )
+        else:
+            rows = cast(
+                list[Any],
+                self._library.list_records(
+                    search=self._search or None,
+                    favourites=favourites,
+                    rating_equal=rating_equal,
+                    rating_at_least=rating_at_least,
+                    order=self._order,
+                ),
+            )
+        kind = self._kind_filter
+        if kind is not None:
+            rows = [row for row in rows if row.kind == kind]
+        return rows
 
     def _visible_rows(self) -> list[Any]:
-        """The skeleton's spelling of :meth:`_visible_records`."""
-        return self._visible_records()
+        """The skeleton's spelling of :meth:`visible_records`."""
+        return self.visible_records()
 
     def _cursor_record(self) -> Any | None:
         table = self.query_one("#library-table", DataTable)
@@ -1042,6 +1491,12 @@ class LibraryScreen(ModalScreen[None]):
             parts.append("favourites only")
         elif self._view == "non-favs":
             parts.append("non-favourites only")
+        elif self._view == "hidden":
+            parts.append("hidden records")
+            if not self._rows:
+                parts.append("nothing is hidden")
+        if self._kind_filter is not None:
+            parts.append(f"kind {_literal(self._kind_filter)}")
         if self._search:
             parts.append(f"search {_literal(self._search)}")
         flt = self._rating_filter
@@ -1087,9 +1542,12 @@ class LibraryScreen(ModalScreen[None]):
         detail = self.query_one("#library-detail", Static)
         record = self._cursor_record()
         if record is None:
-            detail.update(
-                "no records" if not self._rows else "no record selected"
-            )
+            if not self._rows and self._view == "hidden":
+                detail.update("nothing is hidden")
+            else:
+                detail.update(
+                    "no records" if not self._rows else "no record selected"
+                )
             return
         added = _added_text(record)
         parts = [
@@ -1137,14 +1595,26 @@ class LibraryScreen(ModalScreen[None]):
 
     # --- keys -------------------------------------------------------------
 
-    def _refuse_if_busy(self) -> bool:
+    def _refuse_if_busy(self, *, _ignore_clear: object | None = None) -> bool:
         """Whether a live chain owns the screen; names the refusal when so.
 
         An interactive chain (import, capture, dedupe) owns the library until
         it finishes. Annotation keys must not write under it, and a modal
         opened before it started must not write when its callback lands.
+        A clear chain is tracked by its own token so its callbacks can
+        exclude it while still refusing foreign chains.
         """
         if self._chain_live:
+            self._say(_BUSY_REFUSAL, refused=True)
+            return True
+        token = self._clear_token
+        if token is not None and (
+            _ignore_clear is None or token is not _ignore_clear
+        ):
+            self._say(_BUSY_REFUSAL, refused=True)
+            return True
+        controller = self._folder_import_controller
+        if controller is not None and controller.active:
             self._say(_BUSY_REFUSAL, refused=True)
             return True
         return False
@@ -1319,19 +1789,90 @@ class LibraryScreen(ModalScreen[None]):
 
         self.app.push_screen(RatingFilterScreen(current), done)
 
-    def action_cycle_view(self) -> None:
-        """Cycle all → favourites → non-favourites → all (``v``)."""
+    def _can_hide(self) -> bool:
+        """Whether the store can hide and restore rows."""
+        return callable(getattr(self._library, "hide", None))
+
+    def _effective_view_cycle(self) -> tuple[str, ...]:
+        """The configured view cycle, filtered by store capability."""
+        cycle = tuple(self.view_cycle)
+        if self._can_hide():
+            return cycle
+        return tuple(name for name in cycle if name != "hidden")
+
+    def check_action(
+        self, action: str, parameters: tuple[object, ...]
+    ) -> bool | None:
+        blocked = (
+            (action == "toggle_hide" and not self._can_hide())
+            or (
+                action in {"toggle_auto_preview", "toggle_autopreview"}
+                and not self._auto_preview_permission
+            )
+            or (action == "cycle_kind" and not self._kind_cycle)
+            or (action == "detail" and self._detail_provider is None)
+            or (action == "help" and self._help_sections is None)
+            or (action == "backup_library" and not callable(self._backup_dir))
+            or (
+                action == "clear_library"
+                and (
+                    self._clear_sidecars is None
+                    or not callable(self._backup_dir)
+                )
+            )
+        )
+        if blocked:
+            return False
+        return super().check_action(action, parameters)
+
+    def action_toggle_hide(self) -> None:
+        """Hide the selected row, or restore it in hidden view (``H``)."""
         if self._refuse_if_busy():
             return
-        views = ("all", "favs", "non-favs")
-        self._view = views[(views.index(self._view) + 1) % len(views)]
+        in_hidden = self._view == "hidden"
+        op = getattr(self._library, "restore" if in_hidden else "hide", None)
+        if not callable(op):
+            self._say("no hide/restore store", refused=True)
+            return
+        record = self.selected_record()
+        if record is None:
+            return
+        name = _literal(self.display_name(record))
+        try:
+            op(record.id)
+        except (KeyError, ValueError, sqlite3.Error) as exc:
+            self._say(_literal(exc), refused=True)
+            return
+        self.drop_row(record)
+        if in_hidden:
+            self._say(f"restored row {record.id} '{name}'")
+        else:
+            self._say(
+                f"hid row {record.id} '{name}' — v cycles to the hidden view, "
+                "H there restores it"
+            )
+
+    def action_cycle_view(self) -> None:
+        """Cycle all → favourites → non-favourites → hidden (``v``)."""
+        if self._refuse_if_busy():
+            return
+        views = self._effective_view_cycle()
+        if not views:
+            self._say("no library views", refused=True)
+            return
+        if self._view in views:
+            index = (views.index(self._view) + 1) % len(views)
+        else:
+            index = 0
+        self._view = views[index]
         self._refill_keeping_place()
         labels = {
             "all": "all records",
             "favs": "favourites only",
             "non-favs": "non-favourites only",
+            "hidden": "hidden records",
         }
-        self._say(f"view: {labels[self._view]}")
+        self._say(f"view: {labels.get(self._view, self._view)}")
 
     # The siblings spell this two ways; both mean the one key.
     action_cycle_views = action_cycle_view
@@ -1346,6 +1887,58 @@ class LibraryScreen(ModalScreen[None]):
         self._say(f"sort: {self._order}")
 
     action_sort_cycle = action_cycle_sort
+
+    def action_cycle_kind(self) -> None:
+        """Cycle the kind filter (``T``): all -> each kind -> all."""
+        if self._refuse_if_busy():
+            return
+        if not self._kind_cycle:
+            self._say("no kind cycle", refused=True)
+            return
+        cycle: tuple[str | None, ...] = (None, *self._kind_cycle)
+        if self._kind_filter in cycle:
+            index = (cycle.index(self._kind_filter) + 1) % len(cycle)
+        else:
+            index = 0
+        self._kind_filter = cycle[index]
+        self._refill_keeping_place()
+        kind = self._kind_filter
+        count = len(self._rows)
+        if kind is None:
+            self._say(f"kind: all kinds ({count} row(s))")
+        else:
+            self._say(f"kind: {_literal(kind)} ({count} row(s))")
+
+    def action_detail(self) -> None:
+        """Show the selected record's detail (``d``)."""
+        if self._refuse_if_busy():
+            return
+        if self._detail_provider is None:
+            self._say("no detail provider", refused=True)
+            return
+        record = self.selected_record()
+        if record is None:
+            return
+        try:
+            lines = self._detail_provider(record)
+        except Exception as exc:
+            self._say(f"detail refused: {_literal(exc)}", refused=True)
+            return
+        name = self.display_name(record)
+        self.app.push_screen(
+            RecordDetailScreen(lines, title=f"Detail — {name}")
+        )
+
+    def action_help(self) -> None:
+        """Show the key help (``?``)."""
+        if self._refuse_if_busy():
+            return
+        if self._help_sections is None:
+            self._say("no help sections", refused=True)
+            return
+        self.app.push_screen(
+            HelpModal(self._help_sections, title="Sysex library — keys")
+        )
 
     # --- import chain -------------------------------------------------------
 
@@ -1424,8 +2017,16 @@ class LibraryScreen(ModalScreen[None]):
         walk this action ends in. Nothing is held while waiting: the
         source's modal is on top of this screen anyway, and a source that
         never calls back costs the waiting line and nothing else.
+
+        When the shared folder import is enabled, this key hands the whole
+        flow to the :class:`FolderImportController` instead of the legacy
+        row source.
         """
         if self._refuse_if_busy():
+            return
+        controller = self._folder_import_controller
+        if controller is not None:
+            controller.start()
             return
         source = self._import_source
         if source is None:
@@ -1506,6 +2107,44 @@ class LibraryScreen(ModalScreen[None]):
             return
         self._choose_policy(lambda policy: self._run_import(rows, policy))
 
+    def filter_import_rows(
+        self,
+        rows: list[SourceRow],
+        policy: DuplicatePolicy,
+        *,
+        apply: bool,
+    ) -> tuple[list[SourceRow], int, str]:
+        """Drop rows whose sound is already hidden; the import hook.
+
+        The default consults the store's hidden-sound index once and keeps
+        rows whose sound is not hidden. ``BYPASS`` and a store without a
+        callable ``hidden_sounds`` leave the input unchanged. ``apply`` is
+        the caller's dry/live intent; the hidden check runs in both modes.
+        """
+        if policy is DuplicatePolicy.BYPASS:
+            return list(rows), 0, ""
+        hidden_sounds = getattr(self._library, "hidden_sounds", None)
+        if not callable(hidden_sounds):
+            return list(rows), 0, ""
+        try:
+            index = hidden_sounds()
+        except (ValueError, RuntimeError, sqlite3.Error):
+            return list(rows), 0, ""
+        kept: list[SourceRow] = []
+        hidden = 0
+        for row in rows:
+            try:
+                match = index.find(row.record, row.kind)
+            except ValueError:
+                kept.append(row)
+                continue
+            if match:
+                hidden += 1
+                continue
+            kept.append(row)
+        note = f" ({hidden} already hidden)" if hidden else ""
+        return kept, hidden, note
+
     def _run_import(  # noqa: C901, PLR0913, PLR0915 -- one walk, one state machine
         self,
         rows: list[SourceRow],
@@ -1545,6 +2184,14 @@ class LibraryScreen(ModalScreen[None]):
         whose store refuses does not say "import stopped". ``include_asked``
         keeps the import ledger's third count and lets a capture omit it.
         """
+        try:
+            rows, _hidden, note = self.filter_import_rows(
+                rows, policy, apply=apply
+            )
+        except Exception as exc:
+            self._say(f"{noun} stopped: {_literal(exc)}", refused=True)
+            return
+        tail = tail + note
         if not apply:
             try:
                 preview = dry_run_import(self._library, rows, policy)
@@ -1554,7 +2201,7 @@ class LibraryScreen(ModalScreen[None]):
             self._say(
                 f"imported {preview.would_insert}, "
                 f"skipped {len(preview.skipped)}, "
-                f"asked {len(preview.asked)} (dry run)"
+                f"asked {len(preview.asked)} (dry run){tail}"
             )
             return
 
@@ -1871,7 +2518,7 @@ class LibraryScreen(ModalScreen[None]):
             cancelled="capture cancelled",
         )
 
-    def action_dedupe(  # noqa: C901, PLR0915 -- report, then modal walk
+    def action_dedupe(  # noqa: C901, PLR0911, PLR0912, PLR0915 -- report, then modal walk
         self,
     ) -> None:
         """Report duplicate groups, then clean them one at a time (``D``).
@@ -1887,8 +2534,83 @@ class LibraryScreen(ModalScreen[None]):
         cleaned only when at least one of its discards lands; the closing
         line names refused and untiered groups instead of counting them as
         cleaned.
+
+        An optional ``discard_guard`` (constructor seam) may refuse a
+        prospective discard. Every discarded candidate is checked before
+        confirmation and rechecked after an affirmative answer, before any
+        mutation of that group, so a blocked row never causes a partial
+        discard. Modal dedupe integration must pass its own guards or
+        explicitly preserve store-keyed links; the shared
+        :class:`~vinsynlib.ui.dedupe.DedupeScreen` has no dependency source.
+
+        When ``dedupe_screen`` is opted in explicitly, this opens the shared
+        :class:`~vinsynlib.ui.dedupe.DedupeScreen` modal instead of the
+        legacy walk. The modal is configured from this screen's existing
+        seams; no scan runs on construction.
         """
         if self._refuse_if_busy():
+            return
+        if self._dedupe_screen:
+            owned = self._dedupe_modal
+            if owned is not None:
+                try:
+                    owned_mounted = bool(owned.is_mounted)
+                except Exception:
+                    owned_mounted = False
+                if owned_mounted:
+                    return
+                self._dedupe_modal = None
+            # Local import avoids the circular import from dedupe's
+            # PreviewResult protocol imports.
+            from .dedupe import DedupeScreen  # noqa: PLC0415
+
+            def _refresh() -> None:
+                try:
+                    live = bool(self.is_mounted)
+                except Exception:
+                    return
+                if live:
+                    self.refill_keeping_place()
+
+            modal: Any = None
+
+            def _on_dedupe_dismiss(_result: object) -> None:
+                if self._dedupe_modal is modal:
+                    self._dedupe_modal = None
+                try:
+                    live = bool(self.is_mounted)
+                except Exception:
+                    return
+                if live:
+                    self.refill_keeping_place()
+
+            try:
+                kwargs: dict[str, Any] = {
+                    "previewer": self._previewer,
+                    "preview_request": self._preview_request,
+                    "auto_preview": self._auto_preview_permission,
+                    "write_gate": self.write_gate,
+                    "discard_guard": self._discard_guard,
+                    "similar_provider": self._dedupe_similar_provider,
+                    "similar_kind": self._dedupe_similar_kind,
+                    "arm_write": self._dedupe_arm_write,
+                    "help_sections": self._dedupe_help_sections,
+                    "on_changed": _refresh,
+                }
+                if self._dedupe_compare_lines is not None:
+                    kwargs["compare_lines"] = self._dedupe_compare_lines
+                if self._ui_state_path is not None:
+                    kwargs["ui_state"] = (
+                        self._ui_state_settings,
+                        self._ui_state_path,
+                    )
+                modal = DedupeScreen(self.library, **kwargs)
+                self._dedupe_modal = modal
+                self.app.push_screen(modal, _on_dedupe_dismiss)
+            except Exception as exc:
+                if modal is not None and self._dedupe_modal is modal:
+                    self._dedupe_modal = None
+                self._say(f"dedupe refused: {exc}", refused=True)
             return
         try:
             groups = self._library.duplicate_groups()
@@ -1919,6 +2641,7 @@ class LibraryScreen(ModalScreen[None]):
         cleaned = 0
         refused_groups = 0
         tier_failures: list[str] = []
+        discard_refusals: list[str] = []
 
         def live() -> bool:
             """Whether the walk that opened this callback still owns us."""
@@ -1940,6 +2663,8 @@ class LibraryScreen(ModalScreen[None]):
             line = f"cleaned: {discarded} discarded in {cleaned} groups"
             if refused_groups:
                 line += f"; discards refused in {refused_groups} group(s)"
+            for refusal in discard_refusals:
+                line += f"; {refusal}"
             if tier_failures:
                 line += (
                     f"; tiering failed in {len(tier_failures)} group(s): "
@@ -1999,8 +2724,36 @@ class LibraryScreen(ModalScreen[None]):
                 merged += 1
             return merged
 
-        def process(index: int) -> None:
+        def guard_refusals(pairs: list[tuple[Any, str]]) -> list[str]:
+            """Reasons for every discarded candidate the guard refuses.
+
+            Every prospective discarded row is checked (never the survivor),
+            so a blocked group can name each blocked row and no partial
+            discard is possible.
+            """
+            if self._discard_guard is None:
+                return []
+            refusals: list[str] = []
+            for row, _tier in pairs[1:]:
+                try:
+                    current = self._library.get(row.id)
+                except Exception as exc:
+                    refusals.append(
+                        f"discard refused for row {row.id}: "
+                        f"could not re-read record ({_literal(exc)})"
+                    )
+                    continue
+                reason = _run_guard(self._discard_guard, current)
+                if reason is not None:
+                    refusals.append(
+                        f"discard refused for row {row.id} "
+                        f"'{_literal(row.name)}': {_literal(reason)}"
+                    )
+            return refusals
+
+        def process(index: int) -> None:  # noqa: C901 -- tier/guard/confirm walk
             """Refuse or confirm one group, then hand on to the next."""
+            nonlocal refused_groups
             # Iteratively skip untiered groups instead of recursing,
             # so a codec-less library with many groups does not blow the
             # stack into a RecursionError.
@@ -2019,6 +2772,12 @@ class LibraryScreen(ModalScreen[None]):
                 # Reached the end without a tierable group.
                 finish()
                 return
+            refusals = guard_refusals(pairs)
+            if refusals:
+                refused_groups += 1
+                discard_refusals.extend(refusals)
+                process(index + 1)
+                return
             details = "; ".join(
                 f"row {row.id} '{_literal(row.name)}': "
                 f"{TIER_TEXT.get(tier, tier)}"
@@ -2036,7 +2795,11 @@ class LibraryScreen(ModalScreen[None]):
                     return
                 nonlocal cleaned, refused_groups
                 if answer:
-                    if merge_others(best, pairs):
+                    refusals = guard_refusals(pairs)
+                    if refusals:
+                        refused_groups += 1
+                        discard_refusals.extend(refusals)
+                    elif merge_others(best, pairs):
                         cleaned += 1
                     else:
                         refused_groups += 1
@@ -2054,16 +2817,49 @@ class LibraryScreen(ModalScreen[None]):
         process(0)
 
     def action_erase(self) -> None:
-        """Erase the highlighted row with a danger confirmation (``E``)."""
+        """Erase the highlighted row with a danger confirmation (``E``).
+
+        An optional ``erase_guard`` (constructor seam) may refuse the
+        mutation before the confirm opens and again after an affirmative
+        answer, immediately before the store write. The guard carries no
+        device or sidecar assumption.
+        """
         if self._refuse_if_busy():
             return
         record = self._selected_record()
         if record is None:
             return
         name = _literal(record.name)
+        reason = _run_guard(self._erase_guard, record)
+        if reason is not None:
+            self._say(
+                f"erase refused for row {record.id} '{name}': "
+                f"{_literal(reason)}",
+                refused=True,
+            )
+            return
 
         def done(answer: bool | None) -> None:
             if not answer or self._refuse_if_busy():
+                return
+            current = record
+            if self._erase_guard is not None:
+                try:
+                    current = self._library.get(record.id)
+                except Exception as exc:
+                    self._say(
+                        f"erase refused for row {record.id}: "
+                        f"could not re-read record ({_literal(exc)})",
+                        refused=True,
+                    )
+                    return
+            reason = _run_guard(self._erase_guard, current)
+            if reason is not None:
+                self._say(
+                    f"erase refused for row {record.id} '{name}': "
+                    f"{_literal(reason)}",
+                    refused=True,
+                )
                 return
             try:
                 self._library.discard(record.id)
@@ -2093,6 +2889,7 @@ class LibraryScreen(ModalScreen[None]):
         records a refusal, and ``armed`` on the editor gate -- so both are
         accepted. A missing gate is a wiring mistake, so the screen fails
         closed like the adapters rather than previewing with no gate at all.
+        A gate with another ABI is also refused rather than guessed at.
         """
         gate = self._write_gate
         if gate is None:
@@ -2102,12 +2899,46 @@ class LibraryScreen(ModalScreen[None]):
             reason = check()
             return None if not reason else str(reason)
         armed = getattr(gate, "armed", None)
-        if armed is not None and not armed:
+        if armed is None:
+            return "unsupported write gate: pass check() or armed"
+        if not armed:
             refuse = getattr(gate, "refuse", None)
             if callable(refuse):
                 return str(refuse("the preview"))
             return "write gate is locked"
         return None
+
+    def preview_refusal(self) -> str | None:
+        """The write gate's refusal, or ``None`` when it is open."""
+        return self._write_gate_refusal()
+
+    def preview_source(self) -> tuple[bytes, str] | None:
+        """The frozen in-flight source, or the current cursor selection."""
+        if (
+            self._preview_in_flight
+            and self._preview_source_snapshot is not None
+        ):
+            return self._preview_source_snapshot
+        record = self._cursor_record()
+        if record is None:
+            return None
+        return (bytes(record.record), str(record.kind))
+
+    def play_after_load(self) -> bool:
+        """Whether a preview should audition after loading."""
+        return self._auto_play
+
+    def show_preview_result(self, result: PreviewResult) -> None:
+        """Report a preview verdict and release the in-flight handoff."""
+        self._preview_in_flight = False
+        self._preview_source_snapshot = None
+        try:
+            in_stack = self in self.app.screen_stack
+        except Exception:
+            return
+        if not in_stack:
+            return
+        self._say_preview_result(result)
 
     def action_send(self) -> None:
         """Hand the current view to the project's write flow (``i``).
@@ -2177,28 +3008,12 @@ class LibraryScreen(ModalScreen[None]):
         """Preview the highlighted record in the edit buffer (``l``)."""
         if self._refuse_if_busy():
             return
-        if self._previewer is None:
+        if self._preview_request is None and self._previewer is None:
             self._say("no previewer", refused=True)
             return
         record = self._cursor_record()
         if record is None:
             self._say("no record selected", refused=True)
-            return
-        self._preview_record(record)
-
-    # The siblings use both spellings for the same key.
-    action_preview_now = action_preview
-
-    def _preview_record(self, record: Any) -> None:
-        """Check the gate, call the adapter once, and say what happened.
-
-        The call is synchronous -- there is no worker here -- but the flag
-        is kept for re-entry from a timer callback. An adapter that raises
-        is reported as a failed preview rather than taking the browser down.
-        """
-        previewer = self._previewer
-        if previewer is None:
-            self._say("no previewer", refused=True)
             return
         refusal = self._write_gate_refusal()
         if refusal is not None:
@@ -2207,16 +3022,56 @@ class LibraryScreen(ModalScreen[None]):
         if self._preview_in_flight:
             self._say("preview: busy", refused=True)
             return
+        self._preview_record(record)
+
+    # The siblings use both spellings for the same key.
+    action_preview_now = action_preview
+
+    def _preview_record(self, record: Any, *, auto: bool = False) -> None:
+        """Check the gate, hand off or call the adapter, and say what happened.
+
+        The synchronous path keeps the old behaviour; a ``preview_request``
+        hands the frozen source to the application instead and never falls
+        back. The in-flight flag guards re-entry until a result arrives.
+        """
+        request = self._preview_request
+        previewer = self._auto_previewer if auto else self._previewer
+        problem = None
+        if request is None and previewer is None:
+            problem = "no previewer"
+        else:
+            refusal = self._write_gate_refusal()
+            if refusal is not None:
+                problem = f"preview: {_literal(refusal)}"
+            elif self._preview_in_flight:
+                problem = "preview: busy"
+        if problem is not None:
+            if not auto:
+                self._say(problem, refused=True)
+            return
+        source = (bytes(record.record), str(record.kind))
+        self._preview_source_snapshot = source
         self._preview_in_flight = True
+        if request is not None:
+            try:
+                request(self)
+            except Exception as exc:
+                self.show_preview_result(
+                    PreviewResult(PREVIEW_FAILED, detail=str(exc))
+                )
+            return
+        if previewer is None:  # pragma: no cover
+            self.show_preview_result(
+                PreviewResult(PREVIEW_FAILED, detail="no previewer")
+            )
+            return
         try:
             result = previewer.preview(
-                record.record, record.kind, play=self._auto_play
+                source[0], source[1], play=self._auto_play
             )
         except Exception as exc:
             result = PreviewResult(PREVIEW_FAILED, detail=str(exc))
-        finally:
-            self._preview_in_flight = False
-        self._say_preview_result(result)
+        self.show_preview_result(result)
 
     def _say_preview_result(self, result: PreviewResult) -> None:
         """Map a structured verdict onto one status line.
@@ -2238,6 +3093,11 @@ class LibraryScreen(ModalScreen[None]):
             self._say(message)
         elif result.outcome == PREVIEW_REMAP:
             self._say(f"preview: loaded; {detail}")
+        elif result.outcome == PREVIEW_UNVERIFIED:
+            message = "preview: sent, not read back"
+            if result.detail:
+                message += f"; {detail}"
+            self._say(message)
         elif result.outcome == PREVIEW_MISMATCH:
             self._say(f"preview mismatch: {detail}", refused=True)
         elif result.outcome == PREVIEW_REFUSED:
@@ -2249,7 +3109,13 @@ class LibraryScreen(ModalScreen[None]):
 
     def action_toggle_auto_preview(self) -> None:
         """Arm or disarm previews on cursor moves (``a``)."""
+        if not self._auto_preview_permission:
+            self._say(
+                "auto-preview is disabled; press l to preview", refused=True
+            )
+            return
         self._auto_preview = not self._auto_preview
+        self._auto_preview_saved = self._auto_preview
         self._persist_toggles()
         # The next highlight is measured from here, so turning the toggle on
         # does not preview the row that was already highlighted.
@@ -2272,10 +3138,15 @@ class LibraryScreen(ModalScreen[None]):
         """Persist both toggles, or keep them session-only."""
         path = self._ui_state_path
         if path is not None:
+            autopreview = (
+                self._auto_preview
+                if self._auto_preview_permission
+                else self._auto_preview_saved
+            )
             _save_ui_toggles(
                 self._ui_state_settings,
                 path,
-                self._auto_preview,
+                autopreview,
                 self._auto_play,
             )
 
@@ -2291,9 +3162,10 @@ class LibraryScreen(ModalScreen[None]):
         """Start (or restart) the 0.5 s debounce for a real cursor move."""
         if (
             self._refilling
+            or not self._auto_preview_permission
             or not self._auto_preview
             or self.app.screen is not self
-            or self._chain_live
+            or self.chain_live
             or self._preview_in_flight
         ):
             return
@@ -2318,8 +3190,9 @@ class LibraryScreen(ModalScreen[None]):
         except Exception:
             return
         if (
-            not self._auto_preview
-            or self._chain_live
+            not self._auto_preview_permission
+            or not self._auto_preview
+            or self.chain_live
             or self._preview_in_flight
             or self._write_gate_refusal() is not None
         ):
@@ -2327,7 +3200,7 @@ class LibraryScreen(ModalScreen[None]):
         record = self._cursor_record()
         if record is None:
             return
-        self._preview_record(record)
+        self._preview_record(record, auto=True)
 
     def action_toggle_write_gate(self) -> None:
         """Arm or lock the application's write gate (``w``)."""
@@ -2352,8 +3225,351 @@ class LibraryScreen(ModalScreen[None]):
             message = "write gate ARMED" if armed else "write gate locked"
         self._say(message)
 
+    def action_backup_library(self) -> None:  # noqa: C901 -- one guarded busy job
+        """Back up the library to a caller-owned directory (``B``)."""
+        if self._refuse_if_busy():
+            return
+        provider = self._backup_dir
+        if not callable(provider):
+            self._say("no backup directory provider", refused=True)
+            return
+        token = object()
+        self._backup_token = token
+        self._chain_live = True
+
+        def release() -> None:
+            if self._backup_token is token:
+                self._backup_token = None
+                self._chain_live = False
+
+        def live() -> bool:
+            return self._backup_token is token and self.is_mounted
+
+        try:
+            destination = provider()
+            companions = self._backup_companions
+        except Exception as exc:
+            release()
+            if self.is_mounted:
+                self._say(
+                    f"library backup failed: {_literal(exc)}", refused=True
+                )
+            return
+
+        def work() -> list[Any]:
+            if not live():
+                return []
+            return list(
+                self._library.backup_to(destination, companions=companions)
+            )
+
+        def done(
+            result: list[Any] | None, error: BaseException | None
+        ) -> None:
+            if not live():
+                return
+            release()
+            if error is not None:
+                self._say(
+                    f"library backup failed: {_literal(error)}",
+                    refused=True,
+                )
+                return
+            copied = [] if result is None else list(result)
+            if copied:
+                self._say(
+                    f"library backup: {len(copied)} file(s) in {destination}"
+                )
+            else:
+                self._say(
+                    "library backup: nothing to copy (in-memory library)"
+                )
+
+        try:
+            run_busy(self.app, work, done, thread=False)
+        except Exception as exc:
+            release()
+            self._say(f"library backup failed: {_literal(exc)}", refused=True)
+
+    def _release_clear(self, token: object) -> None:
+        """Release one clear chain without touching a foreign chain."""
+        if self._clear_token is token:
+            self._clear_token = None
+            self._clear_phase = None
+
+    def _clear_owned(self, token: object, phase: str) -> bool:
+        """Whether this callback still owns the clear chain."""
+        return (
+            self._clear_token is token
+            and self._clear_phase == phase
+            and self.is_mounted
+        )
+
+    def _clear_foreign_busy(self, token: object, phase: str) -> bool:
+        """Refuse a foreign chain while preserving an owned clear token.
+
+        The card requires honoring ``_refuse_if_busy`` for foreign chains
+        while excluding only this clear token during that check.
+        """
+        own = self._clear_token
+        self._clear_token = None
+        try:
+            return self._refuse_if_busy()
+        finally:
+            if (
+                self._clear_token is None
+                and own is token
+                and self._clear_phase == phase
+            ):
+                self._clear_token = own
+
+    def action_clear_library(self) -> None:  # noqa: C901, PLR0915 -- one guarded modal chain
+        """Clear the whole library after three confirmations (``C``)."""
+        if self._refuse_if_busy():
+            return
+        sidecars = self._clear_sidecars
+        provider = self._backup_dir
+        if sidecars is None or not callable(provider):
+            self._say("no clear library configuration", refused=True)
+            return
+
+        token = object()
+        self._clear_token = token
+        self._clear_phase = "scope"
+
+        def release() -> None:
+            self._release_clear(token)
+
+        def owned(phase: str) -> bool:
+            return self._clear_owned(token, phase)
+
+        def foreign_busy(phase: str) -> bool:
+            return self._clear_foreign_busy(token, phase)
+
+        try:
+            path = getattr(self.library, "path", None)
+            path_text = ":memory:" if not path else str(path)
+            total = len(self.library.list_records(inactive=True))
+            lines = [
+                "Clear the library at "
+                f"{markup_escape(path_text)} (step 1 of 3)?",
+                (
+                    f"This will remove {total} record(s): records, metadata, "
+                    "assets and links will be removed."
+                ),
+            ]
+            for sidecar in sidecars:
+                stats = sidecar.stats()
+                if stats:
+                    stats_text = ", ".join(
+                        f"{markup_escape(str(key))} "
+                        f"{markup_escape(str(value))}"
+                        for key, value in sorted(stats.items())
+                    )
+                else:
+                    stats_text = "none"
+                lines.append(
+                    "Sidecar "
+                    f"{markup_escape(str(sidecar.path))}: {stats_text}."
+                )
+            lines.append("Existing backups and device state will remain.")
+            scope_prompt = "\n".join(lines)
+        except Exception as exc:
+            release()
+            self._say(f"clear library refused: {_literal(exc)}", refused=True)
+            return
+
+        def on_scope(answer: bool | None) -> None:
+            if not owned("scope"):
+                return
+            if foreign_busy("scope"):
+                if owned("scope"):
+                    release()
+                return
+            if answer is not True:
+                release()
+                if self.is_mounted:
+                    self._say("clear library cancelled", refused=True)
+                return
+            self._clear_phase = "consequence"
+            try:
+                self.app.push_screen(
+                    ConfirmScreen(
+                        (
+                            "Clear the library anyway (step 2 of 3)?\n"
+                            "This operation cannot be undone from this "
+                            "library.\n"
+                            "A backup copy is made before anything is removed."
+                        ),
+                        confirm="Clear",
+                        cancel="Cancel",
+                        danger=True,
+                    ),
+                    on_consequence,
+                )
+            except Exception as exc:
+                release()
+                if self.is_mounted:
+                    self._say(
+                        f"clear library refused: {_literal(exc)}",
+                        refused=True,
+                    )
+
+        def on_consequence(answer: bool | None) -> None:
+            if not owned("consequence"):
+                return
+            if foreign_busy("consequence"):
+                if owned("consequence"):
+                    release()
+                return
+            if answer is not True:
+                release()
+                if self.is_mounted:
+                    self._say("clear library cancelled", refused=True)
+                return
+            self._clear_phase = "phrase"
+            try:
+                self.app.push_screen(
+                    PromptScreen(
+                        "Final confirmation (step 3 of 3): type "
+                        "CLEAR LIBRARY exactly to clear the library."
+                    ),
+                    on_phrase,
+                )
+            except Exception as exc:
+                release()
+                if self.is_mounted:
+                    self._say(
+                        f"clear library refused: {_literal(exc)}",
+                        refused=True,
+                    )
+
+        def on_phrase(answer: str | None) -> None:  # noqa: C901
+            if not owned("phrase"):
+                return
+            if foreign_busy("phrase"):
+                if owned("phrase"):
+                    release()
+                return
+            if answer is None:
+                release()
+                if self.is_mounted:
+                    self._say("clear library cancelled", refused=True)
+                return
+            if answer != "CLEAR LIBRARY":
+                release()
+                if self.is_mounted:
+                    self._say(
+                        "clear library refused: type CLEAR LIBRARY exactly",
+                        refused=True,
+                    )
+                return
+            self._clear_phase = "running"
+            try:
+                destination = provider()
+            except Exception as exc:
+                release()
+                if self.is_mounted:
+                    self._say(
+                        f"clear library refused: {_literal(exc)}",
+                        refused=True,
+                    )
+                return
+
+            def work() -> syxdb.ClearReport | None:
+                if not owned("running"):
+                    return None
+                self._clear_phase = "executing"
+                return syxdb.clear_library(
+                    self.library,
+                    backup_dir=destination,
+                    sidecars=sidecars,
+                )
+
+            def done(
+                result: syxdb.ClearReport | None,
+                error: BaseException | None,
+            ) -> None:
+                if self._clear_token is not token or self._clear_phase not in {
+                    "running",
+                    "executing",
+                }:
+                    if self._clear_token is token:
+                        self._release_clear(token)
+                    return
+                if self._clear_phase != "executing" or not self.is_mounted:
+                    self._release_clear(token)
+                    return
+                self._release_clear(token)
+                if error is not None:
+                    self._say(
+                        f"clear library refused: {_literal(error)}",
+                        refused=True,
+                    )
+                    return
+                if result is None:
+                    self._say(
+                        "clear library refused: missing clear result",
+                        refused=True,
+                    )
+                    return
+                self._refill_keeping_place()
+                if result.backup_dir is None:
+                    self._say(
+                        "library cleared: "
+                        f"{result.records} record(s) removed "
+                        "(in-memory library, no backup)"
+                    )
+                    return
+                self._say(
+                    "library cleared: "
+                    f"{result.records} record(s) removed; "
+                    f"backup: {result.backup_dir}"
+                )
+
+            try:
+                run_busy(self.app, work, done, thread=False)
+            except Exception as exc:
+                release()
+                if self.is_mounted:
+                    self._say(
+                        f"clear library refused: {_literal(exc)}",
+                        refused=True,
+                    )
+
+        try:
+            self.app.push_screen(
+                ConfirmScreen(
+                    scope_prompt,
+                    confirm="Continue",
+                    cancel="Cancel",
+                    danger=True,
+                ),
+                on_scope,
+            )
+        except Exception as exc:
+            release()
+            self._say(f"clear library refused: {_literal(exc)}", refused=True)
+
+    def action_cursor_home(self) -> None:
+        """Move to the first visible row (``home``)."""
+        if not self._rows:
+            return
+        self.query_one("#library-table", DataTable).move_cursor(row=0)
+
+    def action_cursor_end(self) -> None:
+        """Move to the last visible row (``end``)."""
+        if not self._rows:
+            return
+        self.query_one("#library-table", DataTable).move_cursor(
+            row=len(self._rows) - 1
+        )
+
     def action_close(self) -> None:
         """Back out one layer of view state, then close (``escape``)."""
+        if self._clear_token is not None:
+            self._say("busy — a chain is live; close refused", refused=True)
+            return
         if self._search:
             self._search = ""
             self._refill_keeping_place()
@@ -2364,26 +3580,40 @@ class LibraryScreen(ModalScreen[None]):
             self._refill_keeping_place()
             self._say("rating filter cleared")
             return
+        if self._kind_filter is not None:
+            self._kind_filter = None
+            self._refill_keeping_place()
+            self._say("kind filter cleared")
+            return
         if self._view != "all":
             self._view = "all"
             self._refill_keeping_place()
             self._say("view: all records")
             return
-        if self._chain_live:
+        controller = self._folder_import_controller
+        if self._chain_live or (controller is not None and controller.active):
             self._say("busy — a chain is live; close refused", refused=True)
             return
         self.dismiss(None)
 
     def action_quit(self) -> None:
         """Close outright (``q``), but never in the middle of a chain."""
-        if self._chain_live:
+        if self.chain_live:
             self._say("busy — a chain is live; close refused", refused=True)
             return
         self.dismiss(None)
 
     def on_unmount(self) -> None:
+        controller = self._folder_import_controller
+        if controller is not None:
+            controller.cancel()
         self._chain_live = False
         self._import_token = None
         self._dedupe_report = False
         self._dedupe_token = None
+        self._backup_token = None
+        self._clear_token = None
+        self._clear_phase = None
         self._cancel_preview_timer()
+        self._preview_in_flight = False
+        self._preview_source_snapshot = None

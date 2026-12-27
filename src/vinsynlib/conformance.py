@@ -66,6 +66,7 @@ from . import spec
 from .terms import FAMILY, Terminology
 
 __all__ = [
+    "LIBRARY_CONDITIONAL_KEYS",
     "LIBRARY_KEYS",
     "check_bindings",
     "check_flags",
@@ -272,6 +273,11 @@ def check_bindings(
 #: every screen is free to spell it its own way. Kept here rather than
 #: imported from :mod:`vinsynlib.ui.library` so a tool with no terminal UI
 #: can still run the conformance checks without the ``ui`` extra.
+#:
+#: This is the stricter 0.8 contract: the shared library screen binds
+#: these keys by class declaration, but a capability can be disabled at
+#: runtime (for example a hidden store may drop ``H``). The check reads
+#: the class's static bindings, not a running instance.
 LIBRARY_KEYS: tuple[tuple[str, str], ...] = (
     ("f", "toggle_favourite"),
     ("asterisk", "set_rating"),
@@ -290,16 +296,34 @@ LIBRARY_KEYS: tuple[tuple[str, str], ...] = (
     ("a", "toggle_auto_preview"),
     ("p", "toggle_auto_play"),
     ("E", "erase"),
+    ("H", "toggle_hide"),
+    ("home", "cursor_home"),
+    ("end", "cursor_end"),
+)
+
+#: Library keys that are required only when the matching constructor
+#: feature is requested. Each entry is ``(key, action)`` in the same form
+#: as :data:`LIBRARY_KEYS`. ``C`` is only required when both the
+#: ``clear_sidecars`` and ``backup_dir`` features are requested.
+LIBRARY_CONDITIONAL_KEYS: tuple[tuple[str, str], ...] = (
+    ("T", "cycle_kind"),
+    ("d", "detail"),
+    ("question_mark", "help"),
+    ("B", "backup_library"),
+    ("C", "clear_library"),
 )
 
 
-def _library_collisions(have: dict[str, str]) -> list[str]:
+def _library_collisions(
+    have: dict[str, str],
+    library_keys: tuple[tuple[str, str], ...] = LIBRARY_KEYS,
+) -> list[str]:
     """Keys that make one action mean something in two tables at once."""
     family = _shared("browser", favourites=True, channel=True, select=True)
     family_by_action = {key.action: key.key for key in family}
     family_by_key = {key.key for key in family}
-    library_by_action = {action: key for key, action in LIBRARY_KEYS}
-    library_by_key = {key for key, _ in LIBRARY_KEYS}
+    library_by_action = {action: key for key, action in library_keys}
+    library_by_key = {key for key, _ in library_keys}
 
     problems: list[str] = []
     for screen_key, bound_action in have.items():
@@ -324,7 +348,16 @@ def _library_collisions(have: dict[str, str]) -> list[str]:
     return problems
 
 
-def check_library_screen(screen_class: Any) -> list[str]:
+def check_library_screen(  # noqa: PLR0913, C901 -- one kwarg per feature
+    screen_class: Any,
+    *,
+    kind_cycle: Sequence[str] | None = None,
+    detail_provider: Any = None,
+    help_sections: Any = None,
+    backup_dir: Any = None,
+    clear_sidecars: Sequence[Any] | None = None,
+    auto_preview: bool = True,
+) -> list[str]:
     """The library's keys bind the library's actions, or say why not.
 
     A consumer's screen inherits these bindings and may add its own. What it
@@ -333,17 +366,53 @@ def check_library_screen(screen_class: Any) -> list[str]:
     claims to behave the same, so a keypress that means ``send`` here and
     ``capture`` there is a promise broken.
 
-    Collisions use the same family table as :func:`check_bindings`. A key
-    and an action that agree on both sides are not a collision -- ``t``
-    means tags in the browser and in the library -- so the check reports an
-    action that belongs to one table being reached from a key that belongs
-    to the other. That is the drift a subclass can introduce without ever
-    dropping a shared key.
+    This is the stricter 0.8 contract. The check reads the class's static
+    bindings (the MRO/tuple and ``Binding`` declarations, via the same walk
+    Textual resolves at runtime), not a running instance: a runtime
+    capability can still disable a key. Optional keys are required only when
+    the matching constructor feature is requested; pass the same optional
+    values used when constructing the screen. ``auto_preview=False``
+    permits the ``a``/``toggle_auto_preview`` binding to be absent.
+
+    ``kind_cycle``, ``detail_provider``, ``help_sections`` and ``backup_dir``
+    respectively require ``T``/``cycle_kind``, ``d``/``detail``,
+    ``question_mark``/``help`` and ``B``/``backup_library``. ``C``/
+    ``clear_library`` is required only when both ``clear_sidecars`` and
+    ``backup_dir`` are not None. Empty tuples are provided values, not
+    absence. The option objects are never called or instantiated.
+
+    Collisions use the same family table as :func:`check_bindings` and the
+    union of mandatory and conditional library keys. A key and an action
+    that agree on both sides are not a collision -- ``t`` means tags in the
+    browser and in the library -- so the check reports an action that
+    belongs to one table being reached from a key that belongs to the other.
+    That is the drift a subclass can introduce without ever dropping a
+    shared key. Unrelated additional consumer keys are not flagged.
+
+    Example::
+
+        problems = check_library_screen(MyScreen, detail_provider=my_detail)
     """
     have = _bindings_of(screen_class)
     problems: list[str] = []
 
-    for key, action in LIBRARY_KEYS:
+    required: list[tuple[str, str]] = [
+        pair for pair in LIBRARY_KEYS if auto_preview or pair[0] != "a"
+    ]
+    conditional: list[tuple[str, str]] = []
+    if kind_cycle is not None:
+        conditional.append(("T", "cycle_kind"))
+    if detail_provider is not None:
+        conditional.append(("d", "detail"))
+    if help_sections is not None:
+        conditional.append(("question_mark", "help"))
+    if backup_dir is not None:
+        conditional.append(("B", "backup_library"))
+        if clear_sidecars is not None:
+            conditional.append(("C", "clear_library"))
+    required.extend(conditional)
+
+    for key, action in required:
         bound = have.get(key)
         if bound is None:
             problems.append(
@@ -359,7 +428,7 @@ def check_library_screen(screen_class: Any) -> list[str]:
     where: dict[str, list[str]] = {}
     for screen_key, bound_action in have.items():
         where.setdefault(bound_action, []).append(screen_key)
-    for key, action in LIBRARY_KEYS:
+    for key, action in required:
         if key in where.get(action, []):
             continue
         elsewhere = ", ".join(sorted(where.get(action, []))) or "nothing"
@@ -367,7 +436,11 @@ def check_library_screen(screen_class: Any) -> list[str]:
             f"{action} is not reachable from {key}; it is bound to {elsewhere}"
         )
 
-    problems.extend(_library_collisions(have))
+    problems.extend(
+        _library_collisions(
+            have, tuple(LIBRARY_KEYS + LIBRARY_CONDITIONAL_KEYS)
+        )
+    )
     return problems
 
 

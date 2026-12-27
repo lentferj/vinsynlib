@@ -597,6 +597,11 @@ async def test_v_key_cycles_view_and_wraps() -> None:
         assert "non-favourites only" in app.last_status
         await pilot.press("v")
         await pilot.pause()
+        assert screen._view == "hidden"
+        assert table.row_count == 0
+        assert "hidden records" in app.last_status
+        await pilot.press("v")
+        await pilot.pause()
         assert screen._view == "all"
         assert table.row_count == 3
         assert "all records" in app.last_status
@@ -3118,6 +3123,9 @@ async def test_a_consumer_subclass_drives_the_public_surface() -> None:
         await pilot.press("v")
         await pilot.pause()
         assert [row.id for row in screen.current_rows()] == [1, 3]
+        await pilot.press("v")
+        await pilot.pause()
+        assert [row.id for row in screen.current_rows()] == []
         await pilot.press("v")
         await pilot.pause()
         assert [row.id for row in screen.current_rows()] == [1, 2, 3]
