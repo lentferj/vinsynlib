@@ -7,23 +7,28 @@ SPDX-FileCopyrightText: Copyright (C) 2026  vinsynLib contributors
 
 The shared base of a family of terminal instrument browsers.
 
-Nine sibling programs browse nine instruments over MIDI from a terminal:
-emorphed (E-mu Morpheus), ensqsqed (Ensoniq SQ-R Plus),
-[eosed](https://github.com/lentferj/eosed) (E-mu E4XT), kwsed (Korg
-Wavestation SR), nanosyned (Alesis NanoSynth), p2ked (E-mu Proteus 2000),
+Eleven sibling programs browse eleven instruments over MIDI from a terminal:
+[emorphed](https://github.com/lentferj/emorphed) (E-mu Morpheus),
+[ensqsqed](https://github.com/lentferj/ensqsqed) (Ensoniq SQ-R Plus),
+[eosed](https://github.com/lentferj/eosed) (E-mu E4XT),
+[kwsed](https://github.com/lentferj/kwsed) (Korg Wavestation SR),
+[nanosyned](https://github.com/lentferj/nanosyned) (Alesis NanoSynth),
+[p2ked](https://github.com/lentferj/p2ked) (E-mu Proteus 2000),
 [rxved](https://github.com/lentferj/rxved) (Roland XV-2020),
-[s3ked](https://github.com/lentferj/s3ked) (Akai S1000/S3000) and x5ded
-(Korg X5D/X5DR). Several of these repositories are not public yet, which is
-why only some of the names above are links.
+[s3ked](https://github.com/lentferj/s3ked) (Akai S1000/S3000),
+[tg500ed](https://github.com/lentferj/tg500ed) (Yamaha TG500; SY85 read-only),
+[tg77ed](https://github.com/lentferj/tg77ed) (Yamaha TG77) and
+[x5ded](https://github.com/lentferj/x5ded) (Korg X5D/X5DR). All eleven
+repositories are public.
 
-A tenth project, [k2kremote](https://github.com/lentferj/k2kremote), is a
+A twelfth project, [k2kremote](https://github.com/lentferj/k2kremote), is a
 remote for the Kurzweil K2000 rather than a browser, and depends on the same
 shared code.
 
 They grew separately, which is the right way to learn what an instrument
-does and the wrong way to arrive at nine copies of the same code. This
+does and the wrong way to arrive at copies of the same code. This
 library is where the parts that are *not* the manufacturer's live, so that
-a change to one of them happens once instead of nine times.
+a change to one of them happens once instead of in every project.
 
 ---
 
@@ -85,7 +90,8 @@ vinsynlib/
 
 ## Why it exists
 
-Nine projects each grew a `config.py` (about 190 lines, 90-97% identical),
+The original nine projects each grew a `config.py` (about 190 lines,
+90-97% identical),
 a `favorites.py` (about 620 lines, 85-100% identical), a `KeyHints` widget
 and a `wrap_blocks` helper. Measured across the family: **roughly 6,300
 lines of that were duplicates that need not exist.**
@@ -141,7 +147,7 @@ or a MIDI backend are behind the `ui` and `midi` extras:
 python3 -m pip install "vinsynlib[ui,midi]"
 ```
 
-Ten projects in the family depend on it: the nine browsers above and
+Twelve projects depend on it: the eleven browsers above and
 [k2kremote](https://github.com/lentferj/k2kremote). Each of them writes its
 own install steps out in its README, because a reader starts from the tool
 and rarely from here.
