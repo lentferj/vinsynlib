@@ -16,6 +16,32 @@ CI goes red rather than after. Each such entry is marked **stricter**.
 The reasoning behind almost every entry lives in `TODO.md`, which records
 the 2026-10-09 code review the 0.3.0 work came from.
 
+## [0.8.1] — 2027-01-01
+
+Two opt-in additions to the shared `DedupeScreen`; nothing is stricter and
+a screen built without them looks and behaves exactly as in 0.8.0.
+
+- **Dedupe: batch hide in the similar view (`B`, `batch_hide`).** Asks
+  which side (first/second, defaulting to the current side), then a score
+  threshold from 0 to 100 (defaulting to the highlighted pair's score;
+  `89`, `89.5` and `89 %` are accepted, anything else is refused and asked
+  again), then confirms with the record and pair counts. It hides the
+  chosen side of every *shown* pair at or above the threshold, so a `/`
+  search narrows the batch, in one store transaction when the store has
+  one. A row whose hide fails is counted and the rest still land;
+  already-hidden rows count as no change. Pairs run from the lower id to
+  the higher, so hiding side 2 never hides the lowest id of a connected
+  cluster and hiding side 1 never hides the highest. Refused outside the
+  similar view, while a scan runs and with no pairs shown; hidden rows are
+  restored from the library's hidden view. Lower-case `b` still keeps the
+  best row.
+- **Dedupe: `extra_column=(label, fn)` (new seam).** The same per-record
+  column `LibraryScreen` takes: one column after the id in the exact view,
+  and one after each id in the similar view, filled with `fn(record)`,
+  rendered as the consumer's own markup exactly as the library screen
+  renders it; an exception from `fn` renders an empty cell.
+  `LibraryScreen(dedupe_screen=True)` forwards its own `extra_column`.
+
 ## [0.8.0] — 2026-12-26
 
 Release B extends the shared library screen and adds opt-in duplicate

@@ -317,6 +317,7 @@ review.
 | `/` | search (similar mode) |
 | `left` / `right` / `tab` | choose side (similar mode) |
 | `1` / `2` | hide first / second side (similar mode) |
+| `B` | batch hide one side of every shown pair at or above a score (similar mode, 0.8.1) |
 | `enter` | compare (similar mode) |
 | `l` | preview |
 | `a` | toggle auto-preview |
@@ -327,6 +328,14 @@ review.
 
 Similar review is review-only: it does not merge or discard. Untierable
 groups are named and skipped; the screen never invents tiers.
+`B` (0.8.1) asks the side (default: the current one), then the threshold
+(default: the highlighted pair's score; `89`, `89.5`, `89 %`; anything else
+is refused and asked again), then confirms with the record and pair counts.
+Only shown pairs count, so a `/` search narrows it. Hiding side 2 never hides
+the lowest id of a connected cluster, side 1 never the highest. Lower-case
+`b` is still keep best. An optional `extra_column=(label, fn)` (0.8.1, the
+same seam as the library's, forwarded by it) adds a column after each id
+column.
 `esc`/`q`/`backspace` clear the regex filter, then return from similar to
 exact, then close (unlike the library, where `q` closes immediately).
 

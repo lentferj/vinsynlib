@@ -17,13 +17,14 @@ def read(name: str) -> str:
 
 
 def test_current_version_and_changelog() -> None:
-    assert vinsynlib.__version__ == "0.8.0"
+    assert vinsynlib.__version__ == "0.8.1"
     headings = [
         line
         for line in read("CHANGELOG.md").splitlines()
         if line.startswith("## [")
     ]
-    assert headings[:3] == [
+    assert headings[:4] == [
+        "## [0.8.1] — 2027-01-01",
         "## [0.8.0] — 2026-12-26",
         "## [0.7.1] — 2026-12-25",
         "## [0.7.0] — 2026-12-24",
@@ -45,8 +46,8 @@ def test_current_version_and_changelog() -> None:
 
 def test_readme_has_current_floor_and_module_tree() -> None:
     text = read("README.md")
-    assert "release is 0.8.0" in text
-    assert "vinsynlib>=0.8.0" in text
+    assert "release is 0.8.1" in text
+    assert "vinsynlib>=0.8.1" in text
     assert "ui/dedupe.py" in text and "ui/folderimport.py" in text
     assert "## LibraryScreen 0.8" in text
 

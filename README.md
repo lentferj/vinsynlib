@@ -129,11 +129,11 @@ unit or emulator **before** connecting irreplaceable equipment.
 ## Installing it, and who depends on it
 
 This is a library, not a program. It is published on PyPI — the current
-release is 0.8.0 — so the ordinary way to depend on it is a dependency
+release is 0.8.1 — so the ordinary way to depend on it is a dependency
 line:
 
 ```toml
-vinsynlib>=0.8.0
+vinsynlib>=0.8.1
 ```
 
 ```sh
@@ -249,6 +249,13 @@ verdict.
 Guards: `erase_guard` and `discard_guard` are independent new seams that
 refuse one mutation by returning a reason string (or `None` to allow); they
 carry no device or sidecar assumption.
+
+Dedupe (0.8.1): with `dedupe_screen=True`, `LibraryScreen` forwards its own
+`extra_column=(label, fn)` to `DedupeScreen`, which shows it after each id
+column (the modal takes the same keyword directly; cells are escaped as
+plain text). In the similar view `B` batch-hides one side of every shown
+pair scoring at or above a threshold, after asking the side and the
+threshold and confirming the counts.
 
 Folder import: `FolderImport.parse`/`group` run in a worker with no store,
 widget or settings access. Parsing stops cooperatively after the current

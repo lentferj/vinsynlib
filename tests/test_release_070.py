@@ -36,14 +36,15 @@ def section_070() -> str:
     return text[start:end]
 
 
-def test_the_version_is_080() -> None:
-    assert vinsynlib.__version__ == "0.8.0"
+def test_the_version_is_081() -> None:
+    assert vinsynlib.__version__ == "0.8.1"
 
 
-def test_the_changelog_has_080_071_070() -> None:
+def test_the_changelog_has_081_080_071_070() -> None:
     text = read("CHANGELOG.md")
     headings = [line for line in text.splitlines() if line.startswith("## [")]
-    assert headings[:3] == [
+    assert headings[:4] == [
+        "## [0.8.1] — 2027-01-01",
         "## [0.8.0] — 2026-12-26",
         "## [0.7.1] — 2026-12-25",
         "## [0.7.0] — 2026-12-24",
@@ -68,8 +69,8 @@ def test_the_changelog_names_every_new_module() -> None:
         assert f"`{name}`" in section, name
 
 
-def test_the_readme_points_at_080() -> None:
+def test_the_readme_points_at_081() -> None:
     readme = read("README.md")
-    assert "vinsynlib>=0.8.0" in readme
-    assert "release is 0.8.0" in readme
+    assert "vinsynlib>=0.8.1" in readme
+    assert "release is 0.8.1" in readme
     assert "vinsynlib>=0.7.1" not in readme
