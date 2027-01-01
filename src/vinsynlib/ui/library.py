@@ -2599,6 +2599,8 @@ class LibraryScreen(ModalScreen[None]):
                 }
                 if self._dedupe_compare_lines is not None:
                     kwargs["compare_lines"] = self._dedupe_compare_lines
+                if self._extra_column is not None:
+                    kwargs["extra_column"] = self._extra_column
                 if self._ui_state_path is not None:
                     kwargs["ui_state"] = (
                         self._ui_state_settings,

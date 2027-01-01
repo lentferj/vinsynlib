@@ -24,6 +24,7 @@ widths or defaults, so a caller supplies the store and its codec.
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 import threading
 from collections.abc import Callable
@@ -41,6 +42,7 @@ from .detail import RecordDetailScreen
 from .detail import compare_lines as _default_compare_lines
 from .help import HelpModal
 from .library import Previewer, PreviewResult, markup_escape
+from .modals import ChoiceScreen
 from .prompt import PromptScreen
 
 if TYPE_CHECKING:
@@ -118,21 +120,99 @@ class _TableRow:
     signature: tuple[Any, ...]
 
 
-def _row_cells(index: int, row: Any, tier: Any) -> list[str]:
-    """The six display cells, stored text escaped once at this boundary."""
+def _row_cells(
+    index: int, row: Any, tier: Any, extra: str | None = None
+) -> list[str]:
+    """The display cells, stored text escaped once at this boundary.
+
+    Six cells, or seven when ``extra`` (already escaped) follows the id.
+    """
     source = (
         getattr(row, "source_label", "")
         or getattr(row, "source_path", "")
         or ""
     )
-    return [
+    cells = [
         markup_escape(str(index)),
         markup_escape(str(row.id)),
-        markup_escape(str(row.name)),
-        markup_escape(str(row.kind)),
-        markup_escape(str(tier)),
-        markup_escape(str(source)),
     ]
+    if extra is not None:
+        cells.append(extra)
+    cells.extend(
+        [
+            markup_escape(str(row.name)),
+            markup_escape(str(row.kind)),
+            markup_escape(str(tier)),
+            markup_escape(str(source)),
+        ]
+    )
+    return cells
+
+
+_MAX_SCORE = 100.0
+"""The top of the similarity score scale a batch-hide threshold lives on."""
+
+
+def _batch_suffix(unchanged: list[Any], failures: list[str]) -> str:
+    """The no-change and failure counts a batch hide appends, or ''."""
+    parts: list[str] = []
+    if unchanged:
+        parts.append(f"{len(unchanged)} no change (already hidden)")
+    if failures:
+        more = ", …" if len(failures) > 1 else ""
+        parts.append(f"{len(failures)} failed (first: {failures[0]}{more})")
+    return "".join(f"; {part}" for part in parts)
+
+
+def _parse_threshold(text: str) -> float | None:
+    """A score threshold from 0 to 100, or None when the text is not one.
+
+    Accepts ``89``, ``89.5`` and ``89 %``; NaN, infinities and anything
+    outside 0-100 are refused.
+    """
+    cleaned = str(text).strip()
+    if cleaned.endswith("%"):
+        cleaned = cleaned[:-1].strip()
+    try:
+        value = float(cleaned)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0.0 or value > _MAX_SCORE:
+        return None
+    return value
+
+
+def _format_threshold(value: float) -> str:
+    """One decimal, or more when one decimal would misstate the value."""
+    text = f"{value:.1f}"
+    if float(text) != value:
+        text = f"{value:g}"
+    return text
+
+
+def _default_threshold(score: Any) -> str:
+    """A one-decimal default that never excludes the pair it came from."""
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return "90.0"
+    if not math.isfinite(value):
+        return "90.0"
+    value = min(max(value, 0.0), _MAX_SCORE)
+    text = f"{value:.1f}"
+    if float(text) > value:
+        text = f"{math.floor(value * 10) / 10:.1f}"
+    return text
+
+
+def _pair_score(pair: Any) -> float | None:
+    """A pair's score as a finite float, or None when it has none."""
+    score: Any = getattr(pair, "score", None)
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 class DedupeScreen(ModalScreen[None]):
@@ -142,7 +222,14 @@ class DedupeScreen(ModalScreen[None]):
     group, ``m`` merges the selected duplicate into its survivor, ``d``
     discards the selected row, ``H`` hides it without confirmation, ``r``
     reloads, and ``escape``/``q``/``backspace`` close.  Hard mutations ask
-    through :class:`~vinsynlib.ui.confirm.ConfirmScreen`.
+    through :class:`~vinsynlib.ui.confirm.ConfirmScreen`.  In the similar
+    view ``B`` batch-hides one side of every shown pair at or above a score.
+
+    ``extra_column`` is an optional ``(label, fn)`` pair, as on
+    :class:`~vinsynlib.ui.library.LibraryScreen`: one more column after each
+    id column, filled with ``fn(record)``.  As on the library screen the
+    label and the cell are the consumer's own markup, rendered as given;
+    an exception from ``fn`` renders as an empty cell.
     """
 
     BINDINGS: ClassVar[list[Any]] = [
@@ -154,6 +241,7 @@ class DedupeScreen(ModalScreen[None]):
         Binding("1", "hide_first", "Hide first", show=False),
         Binding("2", "hide_second", "Hide second", show=False),
         Binding("H", "hide", "Hide"),
+        Binding("B", "batch_hide", "Batch hide"),
         Binding("s", "toggle_similar", "Similar sounds"),
         Binding("slash", "search", "Search", key_display="/"),
         Binding("left", "side_left", "Side left", show=False),
@@ -217,9 +305,11 @@ class DedupeScreen(ModalScreen[None]):
         | None = None,
         discard_guard: Callable[[SyxRecord], str | None] | None = None,
         title: str = "Library dedupe",
+        extra_column: tuple[str, Callable[[Any], str]] | None = None,
     ) -> None:
         super().__init__()
         self._library = library
+        self._extra_column = extra_column
         self._write_gate = write_gate
         self._on_changed = on_changed
         self._discard_guard = discard_guard
@@ -288,7 +378,8 @@ class DedupeScreen(ModalScreen[None]):
         if self._mode == "similar":
             parts = [
                 "enter: compare | 1/2: hide first/second | H: hide side | "
-                "left/right/tab: side | /: search | r: rescan | s: exact"
+                "B: batch hide | left/right/tab: side | /: search | "
+                "r: rescan | s: exact"
             ]
             if self._auto_preview_permission:
                 parts.append("a: auto-preview")
@@ -317,9 +408,27 @@ class DedupeScreen(ModalScreen[None]):
         except Exception:
             return
 
+    def _extra_label(self) -> str | None:
+        if self._extra_column is None:
+            return None
+        return str(self._extra_column[0])
+
+    def _extra_cell(self, record: Any) -> str | None:
+        """The extra cell as given (consumer markup, as on the library
+        screen), '' when ``fn`` fails, None when unwired."""
+        if self._extra_column is None:
+            return None
+        try:
+            return str(self._extra_column[1](record))
+        except Exception:
+            return ""
+
     def _add_exact_columns(self, table: DataTable[Any]) -> None:
         table.add_column("group", key="group")
         table.add_column("id", key="id")
+        label = self._extra_label()
+        if label is not None:
+            table.add_column(label, key="extra")
         table.add_column("name", key="name")
         table.add_column("kind", key="kind")
         table.add_column("tier", key="tier")
@@ -327,9 +436,14 @@ class DedupeScreen(ModalScreen[None]):
 
     def _add_similar_columns(self, table: DataTable[Any]) -> None:
         table.add_column("score", key="score")
+        label = self._extra_label()
         table.add_column("id", key="id_a")
+        if label is not None:
+            table.add_column(label, key="extra_a")
         table.add_column("first", key="first")
         table.add_column("id", key="id_b")
+        if label is not None:
+            table.add_column(label, key="extra_b")
         table.add_column("second", key="second")
         table.add_column("what differs", key="differs")
 
@@ -505,7 +619,9 @@ class DedupeScreen(ModalScreen[None]):
                         signature=signature,
                     )
                 )
-                table.add_row(*_row_cells(index, row, tier))
+                table.add_row(
+                    *_row_cells(index, row, tier, self._extra_cell(row))
+                )
         return groups, rows, valid_groups, failures
 
     # --- selection and confirmation ----------------------------------------
@@ -957,6 +1073,10 @@ class DedupeScreen(ModalScreen[None]):
             return False
         if action == "help" and self._help_sections is None:
             return False
+        if action == "batch_hide" and self._similar_provider is None:
+            # Like toggle_similar: without a provider there is no similar
+            # view, so a batch hide can never apply.
+            return False
         return super().check_action(action, parameters)
 
     def _is_similar(self) -> bool:
@@ -1073,14 +1193,29 @@ class DedupeScreen(ModalScreen[None]):
             a_name = "  " + a_name
             b_name = "▶ " + b_name
         score = getattr(pair, "score", 0.0)
-        return [
+        cells = [
             markup_escape(f"{float(score):.1f}"),
             markup_escape(str(getattr(pair.a, "id", ""))),
-            markup_escape(a_name),
-            markup_escape(str(getattr(pair.b, "id", ""))),
-            markup_escape(b_name),
-            markup_escape(str(getattr(pair, "reason", ""))),
         ]
+        extra_a = self._extra_cell(pair.a)
+        if extra_a is not None:
+            cells.append(extra_a)
+        cells.extend(
+            [
+                markup_escape(a_name),
+                markup_escape(str(getattr(pair.b, "id", ""))),
+            ]
+        )
+        extra_b = self._extra_cell(pair.b)
+        if extra_b is not None:
+            cells.append(extra_b)
+        cells.extend(
+            [
+                markup_escape(b_name),
+                markup_escape(str(getattr(pair, "reason", ""))),
+            ]
+        )
+        return cells
 
     def _current_pair(self) -> Any | None:
         if not self._is_similar() or not self._live():
@@ -1726,6 +1861,223 @@ class DedupeScreen(ModalScreen[None]):
             self._say("hide: no pair selected", refused=True)
             return
         self._hide_record_in_similar(pair.b)
+
+    # --- batch hide --------------------------------------------------------
+
+    def _batch_refusal(self) -> str | None:
+        if not self._is_similar():
+            return "B batch-hides in the similar view (s)"
+        if self._scan_active():
+            return "batch hide refused: the similar scan is still running"
+        if not self._ready():
+            return "batch hide refused: busy"
+        if not self._pairs:
+            return "batch hide refused: no pairs shown"
+        return None
+
+    def _batch_step(self, token: object) -> bool:
+        """Consume one batch prompt's token; False when the answer is stale."""
+        return self._consume(token) and self._is_similar()
+
+    def action_batch_hide(self) -> None:
+        """Hide one side of every shown pair at or above a score (``B``).
+
+        Asks the side, then the threshold, then confirms with the record
+        and pair counts.  Only the shown pairs count, so a ``/`` search
+        narrows the batch.  Pairs run from the lower id to the higher, so
+        hiding side 2 never hides the lowest id of a connected cluster (it
+        is never a ``b``) and hiding side 1 never hides the highest.
+        """
+        if not self._live():
+            return
+        refusal = self._batch_refusal()
+        if refusal is not None:
+            self._say(refusal, refused=True)
+            return
+        token = object()
+        self._pending = token
+        pair = self._current_pair()
+        default = _default_threshold(
+            None if pair is None else getattr(pair, "score", None)
+        )
+
+        def chose(index: int | None) -> None:
+            if not self._batch_step(token):
+                return
+            if index is None:
+                self._say("batch hide cancelled")
+                return
+            self._ask_batch_threshold("a" if index == 0 else "b", default)
+
+        self.app.push_screen(
+            ChoiceScreen(
+                "Batch hide: which side",
+                [
+                    "first (1) — keeps the higher id",
+                    "second (2) — keeps the lower id",
+                ],
+                0 if self._side == "a" else 1,
+            ),
+            chose,
+        )
+
+    def _ask_batch_threshold(self, side: str, text: str) -> None:
+        token = object()
+        self._pending = token
+        number = 1 if side == "a" else 2
+
+        def entered(value: str | None) -> None:
+            if not self._batch_step(token):
+                return
+            if value is None:
+                self._say("batch hide cancelled")
+                return
+            threshold = _parse_threshold(value)
+            if threshold is None:
+                self._say(
+                    f"batch hide refused: '{value.strip()}' is not a score "
+                    "from 0 to 100",
+                    refused=True,
+                )
+                self._ask_batch_threshold(side, value)
+                return
+            self._confirm_batch_hide(side, threshold)
+
+        self.app.push_screen(
+            PromptScreen(
+                f"Hide side {number} of every shown pair scoring at least "
+                "(0-100):",
+                text,
+            ),
+            entered,
+        )
+
+    def _confirm_batch_hide(self, side: str, threshold: float) -> None:
+        number = 1 if side == "a" else 2
+        shown_threshold = _format_threshold(threshold)
+        matched: list[Any] = []
+        for pair in self._pairs:
+            score = _pair_score(pair)
+            if score is not None and score >= threshold:
+                matched.append(pair)
+        targets: list[Any] = []
+        seen: set[Any] = set()
+        for pair in matched:
+            record = pair.a if side == "a" else pair.b
+            row_id = getattr(record, "id", None)
+            if row_id in seen:
+                continue
+            seen.add(row_id)
+            targets.append(row_id)
+        if not targets:
+            self._say(
+                f"batch hide: no shown pair scores at least {shown_threshold}"
+            )
+            return
+        prompt = (
+            f"Hide {len(targets)} record(s): side {number} of "
+            f"{len(matched)} shown pair(s) scoring at least "
+            f"{shown_threshold}?"
+        )
+
+        def on_yes() -> None:
+            if not self._live() or not self._is_similar():
+                return
+            self._run_batch_hide(targets, number, shown_threshold)
+
+        self._push_confirmation(prompt, "Hide", on_yes)
+
+    def _hide_batch(
+        self, ids: list[Any]
+    ) -> tuple[list[Any], list[Any], list[str]]:
+        """Hide each id: (hidden, already hidden, failure texts)."""
+        hidden: list[Any] = []
+        unchanged: list[Any] = []
+        failures: list[str] = []
+        for row_id in ids:
+            try:
+                result = self._library.hide(row_id)
+            except Exception as exc:
+                failures.append(f"row {row_id}: {exc}")
+                continue
+            if result is False:
+                unchanged.append(row_id)
+            else:
+                hidden.append(row_id)
+        return hidden, unchanged, failures
+
+    def _hide_batch_in_store(
+        self, ids: list[Any]
+    ) -> tuple[list[Any], list[Any], list[str]]:
+        """Hide the ids in one store transaction when the store offers one.
+
+        Per-row failures are counted by :meth:`_hide_batch`; an exception
+        from the transaction itself propagates.
+        """
+        transaction = getattr(self._library, "transaction", None)
+        if not callable(transaction):
+            return self._hide_batch(ids)
+        with transaction():
+            return self._hide_batch(ids)
+
+    def _prune_pairs(self, gone: set[Any]) -> None:
+        """Drop every pair holding a gone id, then re-apply the search."""
+        if not gone:
+            return
+        self._all_pairs = [
+            p
+            for p in self._all_pairs
+            if getattr(p.a, "id", None) not in gone
+            and getattr(p.b, "id", None) not in gone
+        ]
+        try:
+            self._apply_search_filter()
+        except Exception:
+            self._pairs = list(self._all_pairs)
+            self._refresh_similar_table()
+
+    def _run_batch_hide(
+        self, ids: list[Any], number: int, shown_threshold: str
+    ) -> None:
+        # cancel scan before pruning so a late result cannot resurrect rows
+        self._cancel_scan()
+        try:
+            hidden, unchanged, failures = self._hide_batch_in_store(ids)
+        except Exception as exc:
+            # The store failed the batch as a whole (and may have rolled it
+            # back), so what landed is unknown: refresh, never guess.
+            if not self._live():
+                return
+            self._reload_exact_backing_groups()
+            callback_error = self._call_on_changed()
+            message = f"batch hide refused: {exc}; r rescans"
+            if callback_error is not None:
+                message += f"; {callback_error}"
+            self._say(message, refused=True)
+            return
+        if not self._live():
+            return
+        suffix = _batch_suffix(unchanged, failures)
+        reload_error: str | None = None
+        if hidden:
+            reload_error = self._reload_exact_backing_groups()
+        self._prune_pairs(set(hidden) | set(unchanged))
+        if not hidden:
+            self._say(f"batch hide: no change{suffix}", refused=bool(failures))
+            return
+        callback_error = self._call_on_changed()
+        status = (
+            f"batch hid {len(hidden)} record(s) (side {number}, score ≥ "
+            f"{shown_threshold}); restore them from the library: v to the "
+            f"hidden view, then H{suffix}"
+        )
+        if reload_error is not None:
+            self._say(f"{reload_error}; {status}", refused=True)
+            return
+        if callback_error is not None:
+            self._say(f"{callback_error}; {status}", refused=True)
+            return
+        self._say(status, refused=bool(failures))
 
     def _refuse_side_if_exact(self) -> bool:
         if not self._is_similar():
